@@ -1,0 +1,290 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Talks with the mabur drone through a USB Wi-Fi card, with mabur-ground's own engine, and hands pictures and OSD on (link.h).
+ *
+ *   link [-c CHANNEL] [-P POWER] [-W SECONDS]    -P: transmit power, 0 to 63 in steps of about 0.5 dB, -W: how long to wait for the card
+ *
+ * It sends only what the drone needs to fly the picture: search, feedback and repeats. mabur-ground would also change the drone's settings
+ * (its channel width, to ours) and move it to another channel; Guard keeps all that from the card. */
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <random>
+#include <thread>
+
+#include "card_roster.h"
+#include "config.h"
+#include "gs_core.h"
+#include "link.h"
+#include "mabur/msp_dp.h"
+#include "mabur/rc_proto.h"
+
+namespace rc = mabur::rc;
+
+static volatile sig_atomic_t stopped;
+static void stop(int) { stopped = 1; }
+
+static uint64_t now_us()
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+static uint64_t now_ms() { return now_us() / 1000; }
+
+/* The card, but it sends only with the wanted power, and only what changes nothing for good. */
+class Guard : public maburgs::LinkCard {
+  public:
+    Guard(UsbCard c, int channel, int power) : usb_(std::move(c)), card_(*usb_.card), channel_(channel), power_(power) {}
+    bool open_and_start() override
+    {
+        powered_ = false;
+        if (!card_.open_and_start())
+            return false;
+        opened_ = true;
+        powered_ = usb_.set_power(power_);
+        if (!powered_) {
+            printf("link: the transmit power cannot be set, so nothing is sent\n");
+            refused_ = true;
+            card_.stop();
+        }
+        return powered_;
+    }
+    bool send_control(const std::vector<uint8_t> &f) override
+    {
+        if (!powered_)
+            return false;
+        if (!harmless(f)) {
+            blocked_++;
+            return true; /* as if it got lost on its way */
+        }
+        return card_.send_control(f);
+    }
+    bool refused() const { return refused_; }
+    bool opened() const { return opened_; }
+    uint64_t blocked() const { return blocked_; }
+
+    void stop() override { card_.stop(); }
+    bool ready() const override { return card_.ready(); }
+    bool alive() const override { return card_.alive(); }
+    maburgs::CardCaps caps() const override { return card_.caps(); }
+    void tick(uint64_t ms) override { card_.tick(ms); }
+    uint64_t rx_frames() const override { return card_.rx_frames(); }
+    uint64_t foreign() const override { return card_.foreign(); }
+    uint64_t tx_frames() const override { return card_.tx_frames(); }
+    uint64_t tx_fail() const override { return card_.tx_fail(); }
+    bool set_width(uint8_t channel, uint8_t width) override { return channel == channel_ && card_.set_width(channel, width); }
+    uint8_t channel() const override { return card_.channel(); }
+    uint8_t width() const override { return card_.width(); }
+    int tuned_central() override { return card_.tuned_central(); }
+    bool can_scout() const override { return false; } /* no looking around on other channels */
+    bool retune(uint8_t channel) override { return channel == channel_ && card_.retune(channel); }
+    maburgs::ScoutEnergy read_energy(bool nhm) override { return card_.read_energy(nhm); }
+    maburgs::ScoutEnergy read_energy_scout() override { return card_.read_energy_scout(); }
+    maburgs::ScoutFrames frames() const override { return card_.frames(); }
+    bool arm_nhm_busy(uint16_t period) override { return card_.arm_nhm_busy(period); }
+    maburgs::NhmBusyRead read_nhm_busy() override { return card_.read_nhm_busy(); }
+
+  private:
+    bool harmless(const std::vector<uint8_t> &f) const
+    {
+        if (rc::frozen_type(f.data(), f.size()) == rc::T_DISC || rc::frame_type(f.data(), f.size()) == rc::T_NACK)
+            return true;
+        auto r = rc::parse_rcf(f.data(), f.size()); /* neither to another channel, nor anything about the drone's recorder */
+        return r && (!r->hop_ch || r->hop_ch == channel_) && !(r->rec & rc::kRecKnown);
+    }
+    UsbCard usb_;
+    maburgs::LinkCard &card_;
+    const int channel_, power_;
+    std::atomic<bool> powered_{false};
+    std::atomic<uint64_t> blocked_{0};
+    bool refused_ = false, opened_ = false;
+};
+
+/* To the picture program. It must not be able to hold us up: what does not fit is left out, and the missing number tells it. */
+class Out {
+  public:
+    explicit Out(int fd) : fd_(fd) {}
+    void add(link_head h, const void *data)
+    {
+        if (fd_ < 0)
+            return;
+        if (waiting_.size() - at_ + sizeof h + h.bytes > LINK_LARGEST) {
+            left_out++;
+            return;
+        }
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(&h), *d = static_cast<const uint8_t *>(data);
+        waiting_.insert(waiting_.end(), p, p + sizeof h);
+        waiting_.insert(waiting_.end(), d, d + h.bytes);
+        flush();
+    }
+    void flush()
+    {
+        while (at_ < waiting_.size()) {
+            ssize_t n = write(fd_, waiting_.data() + at_, waiting_.size() - at_);
+            if (n <= 0)
+                break;
+            at_ += n;
+        }
+        if (at_ == waiting_.size())
+            waiting_.clear(), at_ = 0;
+        else if (at_ > 1 << 20)
+            waiting_.erase(waiting_.begin(), waiting_.begin() + at_), at_ = 0;
+    }
+    bool wants_key()
+    {
+        char b[64];
+        return fd_ >= 0 && read(fd_, b, sizeof b) > 0;
+    }
+    long left_out = 0;
+
+  private:
+    int fd_;
+    std::vector<uint8_t> waiting_;
+    size_t at_ = 0;
+};
+
+static bool number(const char *text, int least, int most, int *n)
+{
+    char *end;
+    long v = strtol(text, &end, 10);
+    *n = v;
+    return end != text && !*end && v >= least && v <= most;
+}
+
+static int run(int channel, int power, int wait)
+{
+    const char *file = getenv("LIVEVIDEO_CONFIG"), *ends = getenv("LIVEVIDEO_LINK");
+    int mine = -1, theirs = -1;
+    if (ends && sscanf(ends, "%d,%d", &mine, &theirs) == 2) {
+        close(theirs);
+        fcntl(mine, F_SETFL, O_NONBLOCK);
+    }
+    maburgs::Config config = maburgs::load_config(file ? file : "maburgs.toml");
+    config.radio.channels = {static_cast<uint8_t>(channel)};
+    config.radio.pin = channel;
+    config.radio.relays.clear();
+
+    maburgs::BodyQueue queue;
+    Guard card(make_card(channel, queue), channel, power);
+    for (uint64_t start = now_ms(); !card.open_and_start(); usleep(200000))
+        if (stopped || card.refused() || now_ms() - start >= wait * 1000ull) {
+            if (!card.opened())
+                printf("link: no card (RTL8812AU) found, or it cannot be used\n");
+            return !stopped;
+        }
+    printf("link: the card is ready, channel %d\n", channel);
+
+    Out out(mine);
+    long pictures = 0, damaged = 0, osds = 0;
+    std::vector<uint8_t> data;
+    link_head head = {};
+    mabur::MspParser parser;
+    mabur::MspScreen screen;
+    uint64_t osd_heard = 0;
+    auto show_osd = [&](const std::vector<uint16_t> &cells) {
+        link_head h = {};
+        h.kind = LINK_OSD, h.rows = screen.rows(), h.cols = screen.cols(), h.bytes = 2 * cells.size();
+        out.add(h, cells.data());
+    };
+
+    std::random_device random;
+    maburgs::GsHost host;
+    host.video.begin_frame = [&](const mabur::framewire::FrameHdr &h, uint8_t layer, uint8_t) {
+        data.clear();
+        head = {};
+        head.kind = LINK_PICTURE, head.extra = layer != 0, head.pts_us = h.pts_us, head.number = h.frame_id;
+    };
+    host.video.frame_data = host.video.frame_tail = [&](const uint8_t *d, size_t n) { data.insert(data.end(), d, d + n); };
+    host.video.end_frame = [&](bool whole, const maburgs::AuLatMeta &) {
+        pictures++, damaged += !whole;
+        head.whole = whole, head.bytes = data.size();
+        out.add(head, data.data());
+    };
+    host.link_session_started = [] {};
+    host.log = [](const std::string &line) {
+        if (line.rfind("stats:", 0))
+            printf("%s\n", line.c_str());
+    };
+    host.mav_to_peer = [](const uint8_t *, size_t) {};
+    host.msp_out = [&](const uint8_t *d, size_t n) {
+        for (auto &m : parser.feed(d, n))
+            if (screen.apply(m)) {
+                osds++, osd_heard = now_us();
+                show_osd(screen.cells());
+            }
+    };
+    host.poll_cal = host.poll_mav = [] {};
+    host.poll_ctl = [&](uint64_t) {};
+    host.counters = [] { return maburgs::HostCounters{}; };
+    host.now_ms = now_ms, host.now_us = now_us;
+    host.sleep_ms = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    host.random_u32 = [&] { return static_cast<uint32_t>(random()); };
+    host.store_channel = [](uint8_t) { return true; };
+    maburgs::GsLogs logs;
+    maburgs::GsOpts options;
+    options.store_name = "nothing";
+    options.cal_log_path = "none";
+    maburgs::GsCore core(config, channel, 1, {&card}, host, logs, options);
+    core.msp_start(config.msp);
+    maburgs::CardRoster::Opts again;
+    again.log = [](const std::string &line) { printf("link: %s\n", line.c_str()); };
+    maburgs::CardRoster roster({&card}, again);
+
+    uint64_t begin = now_ms(), next = begin + 1000;
+    std::vector<mabur::node::RxBody> batch;
+    while (!stopped && !card.refused()) {
+        roster.pass(core, now_ms());
+        core.begin_pass(now_ms());
+        batch.clear();
+        queue.drain(batch, 5);
+        uint64_t drained = now_us();
+        for (auto &m : batch)
+            core.on_rx(m, drained);
+        core.tick(now_ms(), false);
+        out.flush();
+        if (out.wants_key())
+            core.player_refresh("resync", now_ms());
+        if (osd_heard && now_us() > osd_heard + 5000000) { /* better no numbers than old ones */
+            osd_heard = 0;
+            show_osd(std::vector<uint16_t>(screen.cells().size()));
+        }
+        if (now_ms() >= next) {
+            next += 1000;
+            static const char *const states[] = {"linked", "searching", "WRONG KEY", "OTHER VERSION"};
+            auto sent = core.tx_counts();
+            printf("link %5.1f s: %s; pictures %ld, %ld damaged, %ld left out; osd %ld; sent %llu, %llu blocked", 1e-3 * (now_ms() - begin),
+                   states[static_cast<int>(core.vrx_controller().link_state())], pictures, damaged, out.left_out, osds,
+                   (unsigned long long)card.tx_frames(), (unsigned long long)card.blocked());
+            if (auto &t = core.telem())
+                printf("; the drone heard %u of %llu, strength %d %d, %d kbit/s%s%s", t->rcf_rx, (unsigned long long)sent.rcf, t->up_rssi[0] - 110,
+                       t->up_rssi[1] - 110, t->cmd_kbps, t->flags & 128 ? ", low power" : "", t->flags & 1 ? ", no extra pictures" : "");
+            printf("\n");
+        }
+    }
+    core.shutdown();
+    card.stop();
+    return card.refused();
+}
+
+int main(int argc, char **argv)
+{
+    int channel = 64, power = LINK_POWER, wait = 60, ok = 1;
+    for (int c; (c = getopt(argc, argv, "c:P:W:")) != -1;)
+        ok &= c == 'c' ? number(optarg, 1, 177, &channel) : c == 'P' ? number(optarg, 0, LINK_MAX_POWER, &power) : c == 'W' && number(optarg, 0, 300, &wait);
+    if (!ok || optind != argc)
+        return fprintf(stderr, "link [-c CHANNEL] [-P POWER] [-W SECONDS]\n"), 2;
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    signal(SIGPIPE, SIG_IGN), signal(SIGHUP, SIG_IGN);
+    signal(SIGTERM, stop), signal(SIGINT, stop);
+    try {
+        return run(channel, power, wait);
+    } catch (const std::exception &e) {
+        return fprintf(stderr, "link: %s\n", e.what()), 1;
+    }
+}

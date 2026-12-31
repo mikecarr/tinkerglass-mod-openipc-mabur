@@ -76,7 +76,7 @@ class LiveVideo(ScreenCase):
         self.assertEqual(p.returncode, code, out[-1500:] + err[-1500:])
         self.assertNotIn("Sanitizer", err)
         self.assertFalse((self.root / "display" / "gui_hide").exists())
-        return {k: float(v) for k, v in re.findall(r"(\w+)=(-?[\d.]+)", out.strip().splitlines()[-1])} if code == 0 else out + err
+        return {k: float(v) for k, v in re.findall(r"(\w+)=(-?[\d.]+)", [l for l in out.splitlines() if l.startswith("good=")][-1])} if code == 0 else out + err
 
     def shown(self):
         f = self.root / "video"

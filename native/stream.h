@@ -38,3 +38,7 @@ int stream_run(const stream_plan *, stream_result *); /* 0, or -1 with a message
 double stream_delay(int64_t end); /* seconds since the sample rx_packet.end arrived */
 double stream_now(void);
 long stream_free_megabytes(void); /* -1: unknown */
+double stream_cpu_seconds(void);  /* used by this program so far */
+double stream_cores_busy(void);   /* with all programs, since the last call; -1: unknown */
+void *stream_look_at_programs(void); /* takes a while; NULL: cannot */
+void stream_tell_busiest(void *);    /* prints the cores each program has used since that look, and frees it */

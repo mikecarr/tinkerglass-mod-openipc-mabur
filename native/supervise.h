@@ -7,7 +7,7 @@ enum { BLIND_SECONDS = 30 }; /* at most, without a temperature to watch */
 typedef struct {
     char **radio;            /* its arguments; NULL: none. Returns 3 if it could not restore the radio */
     char **picture;          /* must write a byte to the file number in $LIVEVIDEO_ALIVE at least every 3 s */
-    char **restore;          /* restores the radio if the radio program did not; returns 0 if that worked */
+    char **restore;          /* restores the radio if the radio program did not; returns 0 if that worked. NULL: nothing to restore */
     int start_seconds;       /* allowed for getting going */
     int seconds;             /* after that, at most; 30 if there is no temperature to watch */
     const char *temperature; /* folder with thermal_zone.../temp */

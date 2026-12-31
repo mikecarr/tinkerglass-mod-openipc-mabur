@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the programs for the goggles in a container without network: build-goggles.sh FOLDER PROGRAM...
 # PROGRAM: radio, or one of build.sh's. Needs $OPENOFDM, $TINKERGLASS (its checkout) and $TG_STREAM (folder of tg_stream.h)
-# for radio, $MABUR and $MABUR_GROUND for livevideo and videotest.
+# for radio, $MABUR and $MABUR_GROUND for livevideo, videotest and link,
+# $DEVOURER and $LIBUSB for card and link.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=$1; shift
@@ -11,7 +12,12 @@ trap 'rm -r "$work"' EXIT
 mkdir "$work/src"
 cp -R "$here/native" "$here/replay" "$work/src/"
 [ -z "$MABUR" ] || { mkdir -p "$work/mabur"; cp -R "$MABUR/common" "$MABUR/third_party" "$work/mabur/"; }
-[ -z "$MABUR_GROUND" ] || { mkdir -p "$work/ground/gs"; cp -R "$MABUR_GROUND/gs/src" "$work/ground/gs/"; cp -R "$MABUR_GROUND/third_party" "$work/ground/"; }
+[ -z "$MABUR_GROUND" ] || { mkdir -p "$work/ground/gs"; cp -R "$MABUR_GROUND/gs/src" "$MABUR_GROUND/gs/core_sources.cmake" "$work/ground/gs/"; cp -R "$MABUR_GROUND/third_party" "$work/ground/"; }
+case " $* " in *" card "*|*" link "*)
+    mkdir "$work/devourer" "$work/libusb"
+    cp -R "$DEVOURER/src" "$DEVOURER/hal" "$work/devourer/"
+    cp -R "$LIBUSB/libusb" "$LIBUSB/android" "$work/libusb/";;
+esac
 case " $* " in *" radio "*)
     cp -R "$OPENOFDM/view" "$OPENOFDM/gen" "$OPENOFDM/src" "$OPENOFDM/contract.json" "$work/"
     [ ! -d "$OPENOFDM/fw" ] || cp -R "$OPENOFDM/fw" "$work/"
@@ -25,6 +31,7 @@ set -e
 bin=$(echo /opt/android-ndk-*/toolchains/llvm/prebuilt/linux-x86_64/bin)
 export CC="$bin/clang --target=aarch64-linux-android28" CXX="$bin/clang++ --target=aarch64-linux-android28 -static-libstdc++ -Wno-unused-command-line-argument" AR=$bin/llvm-ar
 [ -d /w/mabur ] && export MABUR=/w/mabur MABUR_GROUND=/w/ground
+[ -d /w/devourer ] && export DEVOURER=/w/devourer LIBUSB=/w/libusb
 mkdir -p /tmp/o; cd /tmp/w
 for p; do
     if [ "$p" = radio ]; then

@@ -32,7 +32,7 @@ struct video {
         int type = data[i + 3] >> 1 & 63;
         key |= type >= 16 && type <= 21;
       }
-    picture p = {data.data(), int(data.size()), key, whole, head.pts_us, head.frame_id};
+    picture p = {data.data(), int(data.size()), key, whole, head.pts_us, head.frame_id, 0};
     on_picture(context, &p);
   }
 };

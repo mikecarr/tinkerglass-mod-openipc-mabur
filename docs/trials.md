@@ -13,6 +13,57 @@ Build: `native/build-goggles.sh BUILD livevideo radio`. Then, with `VIDEO` = `te
 | 4 Live picture | `./trial.sh BUILD LOGS/4 "./livevideo live -t 20"`, then `-t 120`; drone also with `gop_s = 1.0` |
 | 5 Full rate | as 4 with `-t 60`; drone also with `[low_power] enable = false` |
 
+## USB Wi-Fi card
+
+The goggles power an RTL8812AU on an OTG cable (tried on 2026-12-31: 30 s of listening near the
+drone, 4,114 packets, 4 missing, 352 pictures, none damaged; the drone was unchanged, so none of them was a key picture). The computer cannot be
+connected at the same time, so `card.sh` starts a program that goes on without it. Bench only, as above; antennas on the card; unplug it if it gets hot.
+
+Build: `DEVOURER=... LIBUSB=... native/build-goggles.sh BUILD card`, with the sources of [devourer](https://github.com/gilankpam/devourer) (at the
+commit mabur uses) and [libusb](https://libusb.info).
+
+1. Drone on, on its usual channels. `./card.sh start BUILD "-t 30"`
+2. Within two minutes: computer off, card on. Wait 50 s, then card off, computer on.
+3. `./card.sh fetch LOGS`
+
+`card` only receives. It looks for the drone on 144, 136, 112 and 64 (or `-c`), then counts its packets. `missing` should be near 0. `packets` in the
+log folder can be played with `livevideo packets`; it is a recording of your home, so keep it out of the repository.
+
+### Both ways
+
+Tried on 2026-12-31, on the bench with `-t 30 -P 10`, drone disarmed: linked within a second, 30 pictures a second, 872 of 900 shown, 2 damaged, no
+decoder errors, OSD, 49 degrees. The drone heard 574 of 579 feedback messages. The speed went between MCS0 and MCS2. Once the video stood still for
+0.85 s, about 2 s after it began (cause not known), and once it waited about 0.2 s for a new key picture. Not measured: load, delay, range.
+Since then the OSD (a file on the goggles' flash memory) and the once-a-second report have their own thread, so neither can hold up the video.
+
+Second run the same day, to last 60 s, but the card was unplugged after 43 s: 30 pictures a second, 1265 of 1288 shown, 2 damaged, up to MCS5, 49 to
+50 degrees. The long pause did not come back: at most 0.27 s, waiting for a key picture after one was lost. The slowest OSD took 0.13 s, which no longer
+holds up the video. Load: `livevideo` 0.04 cores, `link` 0.10, all programs mostly 0.9 to 2.0 of 4 (one-way, with the goggles' own radio: 3.25).
+
+Third run, 2026-12-31, with `[low_power] enable = false` on the drone (put back afterwards), `-t 60 -P 10`: **60 pictures a second** for the whole
+60 s, 3566 of 3596 shown, 6 damaged, no decoder errors, longest pause 0.15 s, 50 degrees. The drone chose up to 18.3 Mbit/s at MCS5. Load: `link` 0.66
+cores, `livevideo` 0.09, everything mostly 1.5 to 2.6 of 4, 2.85 in the worst second. One OSD took up to 0.11 s and one report up to 0.18 s.
+
+The last line tells the longest times: `pause_ms` between two pictures given to the decoder, `decoder_ms` in one call of it, `osd_ms` for one OSD and
+`report_ms` for one report. If `osd_ms` or `report_ms` is large and `pause_ms` is not, that was the cause. `waiting for a key picture` says why the picture
+stood still: which picture was damaged, or which numbers are missing. `busiest` counts from the first picture on.
+
+With `livevideo card` the card also **sends**: the drone gets feedback, so it can use higher speeds and all its pictures, and sends a key picture when
+one is needed. `link` does this with mabur-ground's own engine. Unlike mabur-ground it changes no settings on the drone: it stays on one channel,
+and lets nothing out but search, feedback and requests for repeats (`blocked` counts the rest: mabur-ground would set the drone's channel width to
+its own). The drone does change its speed and picture rate while it is linked. If the card does not confirm the transmit power, nothing is sent.
+
+Build: with `MABUR`, `MABUR_GROUND`, `DEVOURER` and `LIBUSB` set, `native/build-goggles.sh BUILD livevideo link`. Do not pass `link` on: it contains
+mabur's code.
+
+1. Antennas on the card. Drone on, on channel 64 (or `-c`). `./card.sh both BUILD "-t 30 -P 10 -W 120"`. `-P` is the transmit power, 0 to 63 in steps
+   of about 0.5 dB; start low.
+2. Within two minutes: computer off, card on. The video should come by itself; it ends after 30 s, or with BACK.
+3. Card off, computer on. `./card.sh fetch LOGS`
+
+The log's `link` lines should say `linked`, and how many of our messages the drone heard. `WRONG KEY`: the drone has its own `/etc/mabur.key`; give the
+same one with `key_file` in `maburgs.toml`. `OTHER VERSION`: build with the mabur version that is on the drone.
+
 ## What to look at
 
 - Trial 2 is right when it says `the picture program failed` and `result 1`. `result 0` means that nothing crashed, so nothing was tested.

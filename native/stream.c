@@ -80,15 +80,14 @@ static int tell(int s, int type, const void *data, int bytes)
     return send(s, &packet, sizeof packet.m + bytes, 0) == (ssize_t)sizeof packet.m + bytes ? 0 : -1;
 }
 
-static double cpu_seconds(void)
+double stream_cpu_seconds(void)
 {
     struct rusage u;
     getrusage(RUSAGE_SELF, &u);
     return u.ru_utime.tv_sec + u.ru_stime.tv_sec + 1e-6 * (u.ru_utime.tv_usec + u.ru_stime.tv_usec);
 }
 
-/* How busy all cores have been since the last call, in cores; -1 where /proc does not say. */
-static double cores_busy(void)
+double stream_cores_busy(void)
 {
     static double busy_before, at;
     double v[8] = {0}, busy, result, t = stream_now();
@@ -153,9 +152,9 @@ static int busier(const void *a, const void *b)
 }
 
 /* Prints the cores each of the busiest has used since `before`. Frees that. */
-static void tell_busiest(programs *before)
+void stream_tell_busiest(void *looked)
 {
-    programs *p = before ? look_at_programs() : NULL;
+    programs *before = looked, *p = before ? look_at_programs() : NULL;
     if (p) {
         double each = 1 / ((p->at - before->at) * sysconf(_SC_CLK_TCK));
         for (int i = 0; i < p->count; i++)
@@ -223,6 +222,7 @@ typedef struct {
 } run;
 
 static void *look(void *unused) { return (void)unused, look_at_programs(); }
+void *stream_look_at_programs(void) { return look_at_programs(); }
 
 /* Before a frame's samples are taken: whether we can read it. The first one starts everything. */
 static int can_take(run *x, const frame_header *h, int bytes)
@@ -235,7 +235,7 @@ static int can_take(run *x, const frame_header *h, int bytes)
     if (!(x->pool = pool_new(x->plan->offset_hz, x->rate, x->plan->threads, x->plan->on_packet, x->plan->context)))
         return fprintf(stderr, "out of memory\n"), 0;
     printf("format %d, %.2f MS/s, a finder and %d decoders\n", h->format & 15, x->rate / 1e6, x->plan->threads);
-    x->begin = x->line = stream_now(), x->until = x->begin + x->plan->seconds, x->cpu = x->line_cpu = cpu_seconds();
+    x->begin = x->line = stream_now(), x->until = x->begin + x->plan->seconds, x->cpu = x->line_cpu = stream_cpu_seconds();
     x->looking = !pthread_create(&x->looker, NULL, look, NULL); /* it takes long, and more samples are coming */
     return 1;
 }
@@ -295,7 +295,7 @@ int stream_run(const stream_plan *plan, stream_result *result)
     double most = 0;
     int64_t line_samples = 0;
     int r = 1, first = 1;
-    cores_busy();
+    stream_cores_busy();
     while (!failed) {
         message m;
         uint8_t small[4096];
@@ -350,7 +350,7 @@ int stream_run(const stream_plan *plan, stream_result *result)
         }
         if (x.pool && t - x.line >= 1) {
             pool_stats ps = pool_get_stats(x.pool);
-            double all = cores_busy(), used = cpu_seconds();
+            double all = stream_cores_busy(), used = stream_cpu_seconds();
             most = all > most ? all : most;
             if (plan->each_second) {
                 stream_status now = {t - x.begin, (ps.samples - line_samples) / (t - x.line), ps, (used - x.line_cpu) / (t - x.line), all,
@@ -360,13 +360,13 @@ int stream_run(const stream_plan *plan, stream_result *result)
             x.line = t, x.line_cpu = used, line_samples = ps.samples;
         }
     }
-    double took = stream_now() - x.begin, used = cpu_seconds() - x.cpu;
+    double took = stream_now() - x.begin, used = stream_cpu_seconds() - x.cpu;
     tell(s, BYE, NULL, 0);
     close(s);
     if (x.looking) {
         void *before = NULL;
         pthread_join(x.looker, &before);
-        tell_busiest(before);
+        stream_tell_busiest(before);
     }
     if (ring)
         munmap(ring, ring_bytes);

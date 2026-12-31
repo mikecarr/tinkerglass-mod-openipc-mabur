@@ -12,6 +12,8 @@ It contains, or changes, parts of these works. Their own notices are in the fold
 - Falcon for Tinkerglass, AGPL-3.0-or-later: native/falcon_h265_sps.*, unchanged, and native/screen.c, adapted; in part from
   tinkerglass-mod-pcdisplay, Copyright (c) 2026 Zuim. See notices/NOTICE-falcon.
 - The OpenOFDM mod for tinkerglass, AGPL-3.0-or-later: native/radio.patch changes it. See notices/NOTICE-openofdm-mod.
+- devourer, GPL-2.0, and libusb, LGPL-2.1, are not included. The programs card and link are built with them; our own files for these (native/card*,
+  native/link*) are GPL-2.0-or-later.
 - The Betaflight OSD font: native/fonts/, GPL-3.0. See native/fonts/LICENSE-GPL3.txt.
 - Recordings of openofdm (https://github.com/jhshi/openofdm) and reference results of RadioLab, Apache-2.0: tests/data/, see the README there.
 

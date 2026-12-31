@@ -9,6 +9,7 @@ typedef struct {
     const uint8_t *data; /* H.265 with start codes, valid during the callback */
     int bytes, key, whole;
     uint32_t pts_us, number; /* the drone counts them to 65535 */
+    int extra; /* no other picture needs this one; 0 if not known */
 } picture;
 
 typedef struct video video;

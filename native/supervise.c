@@ -247,7 +247,7 @@ int supervise(const run_plan *plan)
         int crashed = !WIFEXITED(radio.status), failed = !crashed && WEXITSTATUS(radio.status) == 3;
         if (crashed || failed) {
             trouble = 1;
-            if (restore_radio(plan->restore))
+            if (plan->restore && restore_radio(plan->restore))
                 trouble = 2;
         }
     }
