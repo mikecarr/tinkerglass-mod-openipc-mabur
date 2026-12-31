@@ -84,6 +84,7 @@ printf '%s\n' $sources "$MABUR"/common/src/*.cpp | grep -v /threaded_sink.cpp |
 ${AR:-ar} rc "$objects/mabur.a" "$objects"/*.o
 rm "$objects"/*.o
 $cxx -Wall -Wextra -Wno-missing-field-initializers "$@" -c "$here/video.cpp" -o "$objects/video.o"
+[ $name != livevideo ] || $cxx -Wall -Wextra "$@" -c "$here/record.cpp" -o "$objects/record.o"
 more=
 [ $name != livevideo ] || more="stream screen falcon_h265_sps supervise pool frames rx ldpc osd"
 for f in "$name" gate $more; do $c "$@" -c "$here/$f.c" -o "$objects/$f.o"; done

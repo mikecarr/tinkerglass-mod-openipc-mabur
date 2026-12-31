@@ -2,8 +2,9 @@
  * Shows the mabur drone's video on the goggles' screen, until BACK is pressed or the time is up.
  *
  *   livevideo live [-t SECONDS] [-n] [-O] [-f MHZ] [-o OFFSET_KHZ] [-g GAIN_DB] [-w DECODERS] [-p PORT]    -n: not on the screen, -O: no OSD
- *   livevideo card [-t SECONDS] [-n] [-O] [-c CHANNEL] [-P POWER] [-W SECONDS]    both ways, with a USB Wi-Fi card: see link.cpp
- *       channel, power and seconds can also be in openipc.toml on the SD card (link.h); the options go first
+ *   livevideo card [-t SECONDS] [-n] [-O] [-c CHANNEL] [-P POWER] [-W SECONDS] [-R]    both ways, with a USB Wi-Fi card: see link.cpp
+ *       -R: no recording to the SD card (record.h)
+ *       channel, power, seconds and record can also be in openipc.toml on the SD card (link.h); the options go first
  *   livevideo packets FILE [-t SECONDS] [-n]                 recorded packets, at their speed
  *   livevideo clip FILE.h265 [-t SECONDS] [-r PICTURES_PER_SECOND]    a recorded video, again and again
  *
@@ -24,6 +25,7 @@
 #include "gate.h"
 #include "link.h"
 #include "osd.h"
+#include "record.h"
 #include "screen.h"
 #include "stream.h"
 #include "supervise.h"
@@ -36,7 +38,7 @@ static void stop(int s) { (void)s; stopped = 1; }
 
 typedef struct {
     const char *mode, *file;
-    int seconds, given, no_screen, no_osd, mhz, gain, decoders, port, wait;
+    int seconds, given, no_screen, no_osd, no_record, mhz, gain, decoders, port, wait;
     const char *channel, *power; /* for link */
     double offset_khz, rate;
 } options;
@@ -55,11 +57,12 @@ static int read_options(int argc, char **argv, options *o)
         o->file = argv[2];
     }
     optind = live ? 2 : 3;
-    while ((c = getopt(argc, argv, "t:nOf:o:g:w:p:r:c:P:W:")) != -1)
+    while ((c = getopt(argc, argv, "t:nORf:o:g:w:p:r:c:P:W:")) != -1)
         switch (c) {
         case 't': o->seconds = atoi(optarg), o->given |= 1; break;
         case 'n': o->no_screen = 1; break;
         case 'O': o->no_osd = 1; break;
+        case 'R': o->no_record = 1; break;
         case 'f': o->mhz = atoi(optarg); break;
         case 'o': o->offset_khz = atof(optarg); break;
         case 'g': o->gain = atoi(optarg); break;
@@ -95,7 +98,7 @@ static struct {
     double alive_at, begin, ending;
     pthread_mutex_t mutex;     /* for all that follows */
     video *video;
-    gate gate;
+    gate gate, record;
     int screen, width, height, failed;
     double showing_since;      /* in the call that gives a picture to the decoder; 0: not */
     uint64_t us;               /* of the last packet */
@@ -145,6 +148,8 @@ static void on_picture(void *unused, const picture *p)
     int open = s.gate.open, last = s.gate.last_number, pass = gate_pass(&s.gate, p);
     if (open && !s.gate.open)
         printf("waiting for a key picture: %u came after %d%s\n", p->number, last, p->whole ? "" : ", damaged");
+    if (gate_pass(&s.record, p)) /* its own: the other one starts again when the screen has opened */
+        record_picture(p);
     if (!pass || s.o.no_screen || s.failed || stopped)
         return;
     if (s.screen == CLOSED && !screen_size(p->data, p->bytes, &s.width, &s.height)) {
@@ -230,6 +235,12 @@ static void on_packet(void *unused, const rx_packet *p)
         take_packet(p->start / 20 + 1, (p->psdu[22] | p->psdu[23] << 8) >> 4, p->psdu + head, p->length - head - 4);
     }
     pthread_mutex_unlock(&s.mutex);
+}
+
+static void still_alive(void)
+{
+    if (s.alive >= 0)
+        (void)!write(s.alive, "", 1);
 }
 
 /* At least five times a second. Not 0: it is time to end */
@@ -492,6 +503,8 @@ static int show_pictures(void)
     if (pthread_create(&side, NULL, work_aside, NULL))
         return perror("livevideo"), 1;
     pthread_detach(side); /* it may hang */
+    if (card && !o->no_record)
+        record_start(setting("LIVEVIDEO_SD", LINK_SD));
     if (card) {
         r = show_link(&w.cores);
     } else if (o->file) {
@@ -515,6 +528,7 @@ static int show_pictures(void)
         usleep(10000);
     if (!ended)
         printf("the OSD or the report hangs\n");
+    record_stop(stopped ? 0.7 : 3, still_alive); /* told to stop, we have 2 s for everything */
     if (card)
         w.most = s.most;
     screen_stats c = screen_get_stats();
@@ -596,12 +610,13 @@ static int is_channel(long c) /* 20 MHz wide */
     return (c >= 1 && c <= 13) || (c >= 36 && c <= 64 && c % 4 == 0) || (c >= 100 && c <= 144 && c % 4 == 0) || (c >= 149 && c <= 177 && c % 4 == 1);
 }
 
-/* openipc.toml on the SD card: lines "channel = 64", "power = 10", "seconds = 60", and comments. With a mistake none of it is used. */
+/* openipc.toml on the SD card: lines "channel = 64", "power = 10", "seconds = 60", "record = false", and comments. With a mistake none of it is used. */
 static void read_sd(options *o)
 {
     static char channel[16], power[16];
     const char *folder = setting("LIVEVIDEO_SD", LINK_SD);
-    char path[600], line[1000], name[32], rest[2];
+    char path[600], line[1000], name[32], word[8], rest[2];
+    int no_record = o->no_record;
     long value, wanted[3] = {o->seconds, atol(o->channel), atol(o->power)};
     snprintf(path, sizeof path, "%s/openipc.toml", folder);
     FILE *f = fopen(path, "r");
@@ -614,6 +629,10 @@ static void read_sd(options *o)
         line[strcspn(line, "#")] = 0;
         if (!line[strspn(line, " \t\r\n")])
             continue;
+        if (sscanf(line, " record = %7[a-z] %1s", word, rest) == 1 && (!strcmp(word, "true") || !strcmp(word, "false"))) {
+            no_record |= *word == 'f';
+            continue;
+        }
         int which = sscanf(line, " %31[a-z] = %ld %1s", name, &value, rest) != 2 ? -1 : !strcmp(name, "seconds") ? 0 : !strcmp(name, "channel") ? 1 : !strcmp(name, "power") ? 2 : -1;
         if (which < 0 || (which == 0 && (value < 1 || value > MAX_SECONDS)) || (which == 1 && !is_channel(value)) || (which == 2 && (value < 0 || value > LINK_MAX_POWER))) {
             printf("openipc.toml, line %d: not understood or not possible, so nothing in this file is used\n", n);
@@ -626,8 +645,8 @@ static void read_sd(options *o)
     fclose(f);
     o->seconds = wanted[0];
     snprintf(channel, sizeof channel, "%ld", wanted[1]), snprintf(power, sizeof power, "%ld", wanted[2]);
-    o->channel = channel, o->power = power;
-    printf("openipc.toml: channel %s, power %s, %d s\n", channel, power, o->seconds);
+    o->channel = channel, o->power = power, o->no_record = no_record;
+    printf("openipc.toml: channel %s, power %s, %d s%s\n", channel, power, o->seconds, no_record ? ", no recording" : "");
 }
 
 /* The socket between `link` and the picture program (link.h) */
@@ -671,11 +690,13 @@ int main(int argc, char **argv)
     strcpy(self, folder);
     *slash = 0;
     int count = 2;
-    for (int i = 1; i < argc && count < 27; i++)
+    for (int i = 1; i < argc && count < 26; i++)
         picture[count++] = argv[i];
     if (card) {
         snprintf(time, sizeof time, "%d", s.o.seconds);
         picture[count++] = "-t", picture[count++] = time;
+        if (s.o.no_record)
+            picture[count++] = "-R";
     }
     if (s.o.seconds > BLIND_SECONDS && hottest(thermal_folder(), dji_log()) < 0) { /* the supervisor says so */
         s.o.seconds = BLIND_SECONDS;

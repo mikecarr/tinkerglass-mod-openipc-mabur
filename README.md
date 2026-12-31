@@ -103,11 +103,12 @@ The main parts of `native/`:
 
 | Files | What they do |
 |---|---|
-| `livevideo.c` | The program that shows the video. It uses the next four |
+| `livevideo.c` | The program that shows the video. It uses the next five |
 | `video.cpp`, `gate.c` | Put packets together to pictures, with mabur's receive code; hold back pictures the decoder could not use |
 | `screen.c` | The goggles' hardware decoder and screen |
 | `osd.c` | Draws the OSD |
 | `supervise.c` | Watches the other programs and the temperature, and gives screen and radio back to DJI's software |
+| `record.cpp` | Records the video to the SD card, with mabur's MP4 writer |
 | `link.cpp`, `link_usb.cpp` | The two-way link through the USB Wi-Fi card |
 | `card.c`, `card_usb.cpp` | A program that only listens with that card and counts packets |
 | `stream.c`, `pool.c`, `frames.c`, `rx.c`, `ldpc.c` | Without the card: take the samples of the goggles' own radio and decode them to packets |

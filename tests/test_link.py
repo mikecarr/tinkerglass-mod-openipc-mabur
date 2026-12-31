@@ -1,5 +1,5 @@
 """The two-way link: native/livevideo.c with native/link.cpp, which gets a made-up card with a simulated drone (fake_link.cpp)."""
-import os, re, shutil, subprocess, tempfile, time, unittest
+import os, re, shutil, signal, subprocess, tempfile, time, unittest
 from pathlib import Path
 
 from tests.test_livevideo import ROOT, LiveVideo, test_video
@@ -203,6 +203,103 @@ class Link(LiveVideo):
         (self.sd / "mabur.key").write_text(self.KEY) # this one counts, whatever the other file says
         _, drone = self.with_card("-t", 1, FAKE_KEY=self.KEY)
         self.assertIn("heard 1", drone)
+
+    # ---- recording ----
+
+    def recordings(self):
+        return sorted(self.sd.glob("*.mp4"))
+
+    def look_at(self, file, *what):
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-of", "csv=p=0", *what, file], capture_output=True, text=True, timeout=30)
+        return r.stdout.strip().split("\n")
+
+    def test_records(self):
+        out, _ = self.with_card("-t", 3)
+        got = {k: float(v) for k, v in re.findall(r"(\w+)=(-?[\d.]+)", out)}
+        file, = self.recordings()
+        self.assertEqual(file.name, "record-0000.mp4")
+        (tag, width, height, packets), = [l.split(",") for l in self.look_at(file, "-count_packets", "-show_entries", "stream=codec_tag_string,width,height,nb_read_packets")]
+        self.assertEqual((tag, width, height), ("hvc1", "1920", "1080"))
+        self.assertGreater(int(packets), 60)
+        self.assertGreaterEqual(int(packets), got["shown"])
+        self.assertIn(f"record-0000.mp4, {packets} pictures", out)
+        times = [float(l.strip(",")) for l in self.look_at(file, "-show_entries", "packet=pts_time")]
+        self.assertAlmostEqual(times[-1] - times[0], (len(times) - 1) / 60, delta=0.1) # the drone's own times
+        # the same video as the drone's
+        h265 = self.root / "back.h265"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", file, "-c", "copy", "-bsf:v", "hevc_mp4toannexb", "-f", "hevc", h265], check=True, timeout=30)
+        names = lambda b: [n for n in re.split(b"\0\0\0?\1", b) if n and n[0] >> 1 & 63 < 32]
+        self.assertEqual([len(n) for n in names(h265.read_bytes())][:20], [len(n) for n in names(self.key_on)][:20])
+
+    def test_never_overwrites(self):
+        (self.sd / "record-0006.mp4").write_text("theirs")
+        self.with_card("-t", 1)
+        self.with_card("-t", 1)
+        self.assertEqual([f.name for f in self.recordings()], ["record-0006.mp4", "record-0007.mp4", "record-0008.mp4"])
+        self.assertEqual((self.sd / "record-0006.mp4").read_text(), "theirs")
+
+    def test_makes_the_folder(self):
+        self.sd.rmdir()
+        self.with_card("-t", 1)
+        self.assertEqual(len(self.recordings()), 1)
+
+    def test_no_card_no_recording(self):
+        out, _ = self.with_card("-t", 1, LIVEVIDEO_SD=str(self.root / "none" / "OPENIPC"))
+        self.assertIn("no recording", out)
+        self.assertFalse((self.root / "none").exists())
+
+    def test_recording_off(self):
+        (self.sd / "openipc.toml").write_text("record = false\n")
+        out, _ = self.with_card("-t", 1)
+        self.assertEqual(self.recordings(), [])
+        (self.sd / "openipc.toml").write_text("record = true\n")
+        self.with_card("-t", 1)
+        self.assertEqual(len(self.recordings()), 1)
+        self.with_card("-t", 1, "-R") # what is asked for goes first
+        self.assertEqual(len(self.recordings()), 1)
+        for wrong in ("record = 1", "record = yes", "channel = true"):
+            (self.sd / "openipc.toml").write_text(wrong)
+            self.assertIn("openipc.toml, line 1", self.with_card("-t", 1, "-R")[0])
+
+    def test_recording_plays_after_a_crash(self):
+        p = self.begin("card", "-t", 20)
+        deadline = time.time() + 12
+        while time.time() < deadline and not (self.recordings() and self.recordings()[0].stat().st_size):
+            time.sleep(0.05)
+        time.sleep(3)
+        subprocess.run(["pkill", "-KILL", "-f", f"{self.program.resolve()} --picture"])
+        p.communicate(timeout=25)
+        file, = self.recordings()
+        self.assertGreater(len(self.look_at(file, "-show_entries", "packet=pts_time")), 30)
+
+    def test_a_full_card_ends_only_the_recording(self):
+        out, _ = self.with_card("-t", 2, LIVEVIDEO_SD_FREE="100")
+        self.assertIn("full", out)
+        self.assertGreater(float(re.search(r"shown=(\d+)", out)[1]), 30)
+        self.assertEqual(self.recordings(), [])
+
+    def test_a_slow_card_ends_only_the_recording(self):
+        t = time.time()
+        out, _ = self.with_card("-t", 7, LIVEVIDEO_SD_WAITS="30")
+        self.assertIn("too slow", out)
+        self.assertGreater(float(re.search(r"shown=(\d+)", out)[1]), 250)
+        self.assertLess(float(re.search(r"pause_ms=(\d+)", out)[1]), 1500)
+        self.assertLess(time.time() - t, 18) # nor does it hang at the end
+
+    def test_ends_in_time_with_a_slow_card(self):
+        p = self.begin("card", "-t", 20, LIVEVIDEO_SD_WAITS="30")
+        time.sleep(4)
+        p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=15)
+        self.assertNotIn("killing it", out + err)
+        self.assertIn("no recording", out)
+
+    def test_lost_pictures_are_not_in_the_recording(self):
+        out, drone = self.with_card("-t", 4, FAKE_LINK="lose=80")
+        self.assertIn("lost", drone)
+        file, = self.recordings()
+        flags = self.look_at(file, "-show_entries", "packet=flags")
+        self.assertGreaterEqual(len([f for f in flags if "K" in f]), 2) # goes on with the new key picture
 
 
 # only this file's tests here, not those of the class it builds on

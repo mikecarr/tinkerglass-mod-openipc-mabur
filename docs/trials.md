@@ -50,13 +50,25 @@ cores, `livevideo` 0.09, everything mostly 1.5 to 2.6 of 4, 2.85 in the worst se
 
 | File | What for |
 |---|---|
-| `openipc.toml` | channel, transmit power and seconds; [an example](../sdcard/openipc.toml). Options given at the start (`-c`, `-P`, `-t`) go first: leave them out to use the file |
+| `openipc.toml` | channel, transmit power, seconds, and recording or not; [an example](../sdcard/openipc.toml). Options given at the start (`-c`, `-P`, `-t`, `-R`) go first: leave them out to use the file |
 | `maburgs.toml` | mabur-ground's settings, from `gs/bundle/maburgs.default.toml` there. Its channels, relays and outputs have no effect here. `symbol_size` and the `[msp]` window must be the drone's. No 40 MHz |
 | `mabur.key` | the pairing key, the same file as the drone's `/etc/mabur.key`: one line of 32 hexadecimal characters. Without it, mabur's own key |
 
 With a mistake in one of the first two, the normal settings are used instead and the log tells why. With a mistake in the key, or in a `maburgs.toml` that has a
 key of its own, nothing is sent: mabur's own key is known to everybody and must not replace another one unnoticed. Whoever has the card can read the key.
 The drone's own `/etc/mabur.toml` stays on the drone. Tried with a simulated drone only, not yet on the goggles.
+
+### Recording
+
+`livevideo card` records the video as it arrives, without the OSD, to `OPENIPC/record-0000.mp4` and so on: always a new file, with the folder made if need
+be. It ends with the run. At 18 Mbit/s a minute takes about 140 MB. `-R`, or `record = false` in `openipc.toml`, turns it off.
+
+- What was recorded up to a second before a crash or power loss should play: it is written and sent to the card once a second.
+- Pictures that were damaged, or need a lost one, are left out: the picture stands still there.
+- With less than 200 MB free, or when the card is more than 5 s behind, only the recording ends.
+- The log's line `recorded:` tells the file, its pictures, the slowest write and how much was waiting at most; `no recording:` tells why there is none.
+
+The Record button does nothing here yet. Tried with a simulated drone only, not yet on the goggles.
 
 The last line tells the longest times: `pause_ms` between two pictures given to the decoder, `decoder_ms` in one call of it, `osd_ms` for one OSD and
 `report_ms` for one report. If `osd_ms` or `report_ms` is large and `pause_ms` is not, that was the cause. `waiting for a key picture` says why the picture
