@@ -1,5 +1,6 @@
 /* A card with a mabur drone behind it, for test_link.py: the messages are made by mabur's own code, the pictures come from $FAKE_PICTURES (H.265).
  * As the real one it sends no key picture unless asked to. What it is told and hears goes to $FAKE_LINK_LOG.
+ * $FAKE_KEY: the drone's pairing key, 32 hexadecimal characters; else it has mabur's own.
  * $FAKE_LINK: "after=3 weak=1 gone=60 lose=30 lose_extra=31 deaf=1 rate=60", see below. */
 #include <atomic>
 #include <chrono>
@@ -85,6 +86,8 @@ struct FakeCard : maburgs::LinkCard {
     int epoch = 0, gone = opened == 1 ? value("gone=", 0) : 0;
     size_t at = 1; /* not the key picture */
     bool key = false, linked = false;
+    const char* own = getenv("FAKE_KEY");
+    const mabur::LinkKey pairing = own ? mabur::parse_key_hex(own).value() : mabur::kDefaultLinkKey;
     for (long n = 1; !stopping && !(gone && n > gone); ++n) {
       std::this_thread::sleep_for(std::chrono::microseconds((int)(1e6 / value("rate=", 60))));
       std::vector<std::vector<uint8_t>> messages;
@@ -95,9 +98,11 @@ struct FakeCard : maburgs::LinkCard {
         if (value("deaf=", 0)) continue;
         if (auto d = rc::parse_disc(f.data(), f.size()); d && !linked) {
           rc::DiscAck a;
+          bool ours = rc::verify_control(f.data(), f.size(), pairing, rc::TagCtx{});
           a.vrx_nonce = d->vrx_nonce, a.vtx_nonce = 7, a.channel = ch, a.seq = d->seq;
-          body(rc::pack_disc_ack(a), seq);
-          linked = true;
+          if (!ours) a.vtx_nonce = 0, a.flags = rc::kAckKeyMismatch;
+          body(rc::pack_disc_ack(a, pairing), seq);
+          linked = ours;
         }
         if (auto r = rc::parse_rcf(f.data(), f.size())) {
           rcfs++;

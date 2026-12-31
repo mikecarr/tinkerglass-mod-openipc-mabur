@@ -44,6 +44,20 @@ Third run, 2026-12-31, with `[low_power] enable = false` on the drone (put back 
 60 s, 3566 of 3596 shown, 6 damaged, no decoder errors, longest pause 0.15 s, 50 degrees. The drone chose up to 18.3 Mbit/s at MCS5. Load: `link` 0.66
 cores, `livevideo` 0.09, everything mostly 1.5 to 2.6 of 4, 2.85 in the worst second. One OSD took up to 0.11 s and one report up to 0.18 s.
 
+### Settings on the SD card
+
+`livevideo card` looks for a folder `OPENIPC` on the goggles' SD card. Every file in it is optional, and is read once, at the start:
+
+| File | What for |
+|---|---|
+| `openipc.toml` | channel, transmit power and seconds; [an example](../sdcard/openipc.toml). Options given at the start (`-c`, `-P`, `-t`) go first: leave them out to use the file |
+| `maburgs.toml` | mabur-ground's settings, from `gs/bundle/maburgs.default.toml` there. Its channels, relays and outputs have no effect here. `symbol_size` and the `[msp]` window must be the drone's. No 40 MHz |
+| `mabur.key` | the pairing key, the same file as the drone's `/etc/mabur.key`: one line of 32 hexadecimal characters. Without it, mabur's own key |
+
+With a mistake in one of the first two, the normal settings are used instead and the log tells why. With a mistake in the key, or in a `maburgs.toml` that has a
+key of its own, nothing is sent: mabur's own key is known to everybody and must not replace another one unnoticed. Whoever has the card can read the key.
+The drone's own `/etc/mabur.toml` stays on the drone. Tried with a simulated drone only, not yet on the goggles.
+
 The last line tells the longest times: `pause_ms` between two pictures given to the decoder, `decoder_ms` in one call of it, `osd_ms` for one OSD and
 `report_ms` for one report. If `osd_ms` or `report_ms` is large and `pause_ms` is not, that was the cause. `waiting for a key picture` says why the picture
 stood still: which picture was damaged, or which numbers are missing. `busiest` counts from the first picture on.

@@ -8,6 +8,8 @@ tests/data/first-clip.h265
 tests/data/keyframes.packets
 tests/data/live20s.packets
 *.iqp
+# pairing keys
+*.key
 
 __pycache__/
 .DS_Store

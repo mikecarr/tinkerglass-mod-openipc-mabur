@@ -29,6 +29,9 @@ class Link(LiveVideo):
         clip.write_bytes(self.key_on)
         self.heard = self.root / "link.log"
         self.heard.write_text("")
+        self.sd = self.root / "OPENIPC"
+        self.sd.mkdir()
+        self.env["LIVEVIDEO_SD"] = str(self.sd)
         self.env |= {"FAKE_PICTURES": str(clip), "FAKE_LINK_LOG": str(self.heard), "LIVEVIDEO_FONTS": str(ROOT / "native" / "fonts")}
 
     def fly(self, *options, code=0, fake="", seconds=4):
@@ -111,6 +114,95 @@ class Link(LiveVideo):
     def test_too_much_power(self):
         for power in ("64", "-1", "x"):
             self.assertEqual(self.begin("card", "-P", power).wait(5), 2)
+
+    # ---- the files on the SD card ----
+
+    def with_card(self, *options, code=0, **env):
+        self.heard.write_text("")
+        out, err = (p := self.begin("card", *options, **env)).communicate(timeout=25)
+        self.assertEqual(p.returncode, code, out + err)
+        return out + err, self.heard.read_text().splitlines()
+
+    def test_sd_channel_power_and_time(self):
+        (self.sd / "openipc.toml").write_text("# ours\r\nchannel = 112   # the drone's\r\n\r\npower=4\r\nseconds = 2\r\n")
+        t = time.time()
+        out, drone = self.with_card()
+        self.assertEqual(drone[:2], ["open 112", "power 4"])
+        self.assertLess(time.time() - t, 8) # not the normal 20
+        self.assertIn("channel 112, power 4, 2 s", out)
+        _, drone = self.with_card("-t", 1, "-c", 144, "-P", 7) # what is asked for goes first
+        self.assertEqual(drone[:2], ["open 144", "power 7"])
+
+    def test_sd_example(self):
+        shutil.copy(ROOT / "sdcard" / "openipc.toml", self.sd)
+        out, _ = self.with_card("-t", 1, "-W", 1)
+        self.assertIn("openipc.toml: channel 64, power 10, 1 s", out)
+
+    def test_sd_mistake_gives_the_normal_settings(self):
+        for text in ("channel = 112\npower = 64", "channel = 112\npower = 4x", "channel = 65", "chanel = 112", "channel = 112\nseconds = 121", "channel 112", "channel ="):
+            (self.sd / "openipc.toml").write_text(text)
+            out, drone = self.with_card("-t", 1)
+            self.assertEqual(drone[:2], ["open 64", "power 10"], text)
+            self.assertIn(f"openipc.toml, line {text.count(chr(10)) + 1}", out)
+
+    def mabur_settings(self, *changes):
+        text = test_video.CONFIG.read_text()
+        for name, value in changes:
+            text, n = re.subn(rf"(?m)^{name}( *)=[^#\n]*", rf"{name}\1= {value} ", text, count=1)
+            self.assertEqual(n, 1, name)
+        (self.sd / "maburgs.toml").write_text(text)
+
+    def test_sd_mabur_settings(self):
+        _, normal = self.with_card("-t", 2)
+        self.mabur_settings(("feedback_ms", 200))
+        out, drone = self.with_card("-t", 2)
+        self.assertIn("mabur's settings: from the SD card", out)
+        self.assertLess(drone.count("heard 1"), 0.6 * normal.count("heard 1"))
+
+    def test_sd_mistake_in_mabur_settings(self):
+        self.mabur_settings(("feedback_ms", '"often"'))
+        out, drone = self.with_card("-t", 1)
+        self.assertIn("feedback_ms", out) # what is wrong
+        self.assertIn("the normal ones", out)
+        self.assertIn("heard 1", drone)
+
+    def test_sd_no_40_mhz(self):
+        self.mabur_settings(("static_mcs", 0), ("static_bw", 40)) # this would tell the drone to send what our card is not set to receive
+        out, drone = self.with_card("-t", 1)
+        self.assertIn("40 MHz", out)
+        self.assertIn("the normal ones", out)
+
+    KEY = "00112233445566778899aabbccddeeff"
+
+    def test_sd_key(self):
+        (self.sd / "mabur.key").write_text(f"# my drone\r\n{self.KEY}\r\n")
+        out, drone = self.with_card("-t", 1, FAKE_KEY=self.KEY)
+        self.assertIn("heard 1", drone)
+        self.assertIn("pairing key: from the SD card", out)
+        self.assertNotIn(self.KEY, out)
+
+    def test_wrong_key(self):
+        out, drone = self.with_card("-t", 3, FAKE_KEY=self.KEY)
+        self.assertIn("pairing key: mabur's own", out)
+        self.assertIn("WRONG KEY", out)
+        self.assertNotIn("heard 1", drone)
+
+    def test_sd_broken_key_never_means_the_known_one(self):
+        for text in (self.KEY[1:], "", self.KEY + "\n" + self.KEY):
+            (self.sd / "mabur.key").write_text(text)
+            out, drone = self.with_card("-t", 1, code=1)
+            self.assertIn("mabur.key", out)
+            self.assertEqual(drone, [])
+            self.assertNotIn(self.KEY[1:], out)
+
+    def test_sd_key_in_broken_mabur_settings(self):
+        self.mabur_settings(("feedback_ms", '"often"'), ("key_file", f'"/etc/mabur.key"\nkey = "{self.KEY}"'))
+        out, drone = self.with_card("-t", 1, code=1)
+        self.assertEqual(drone, [])
+        self.assertNotIn(self.KEY, out)
+        (self.sd / "mabur.key").write_text(self.KEY) # this one counts, whatever the other file says
+        _, drone = self.with_card("-t", 1, FAKE_KEY=self.KEY)
+        self.assertIn("heard 1", drone)
 
 
 # only this file's tests here, not those of the class it builds on

@@ -3,6 +3,8 @@
  *
  *   link [-c CHANNEL] [-P POWER] [-W SECONDS]    -P: transmit power, 0 to 63 in steps of about 0.5 dB, -W: how long to wait for the card
  *
+ * With a maburgs.toml or a mabur.key (the drone's pairing key) in the SD card's folder it uses those: see link.h.
+ *
  * It sends only what the drone needs to fly the picture: search, feedback and repeats. mabur-ground would also change the drone's settings
  * (its channel width, to ours) and move it to another channel; Guard keeps all that from the card. */
 #include <fcntl.h>
@@ -16,7 +18,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fstream>
 #include <random>
+#include <stdexcept>
 #include <thread>
 
 #include "card_roster.h"
@@ -157,15 +161,57 @@ static bool number(const char *text, int least, int most, int *n)
     return end != text && !*end && v >= least && v <= most;
 }
 
+/* Does this file set a pairing key, or name a file for it other than the usual one? */
+static bool has_own_key(const std::string &file)
+{
+    std::ifstream in(file);
+    for (std::string line; std::getline(in, line);) {
+        size_t at = line.find_first_not_of(" \t");
+        if (at != std::string::npos && !line.compare(at, 3, "key") && line.find("\"/etc/mabur.key\"") == std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+/* The SD card's files go first. A mistake in maburgs.toml gives the normal settings, but one about the pairing key ends the program:
+ * mabur's own key is known to everybody, so it must not replace another one unnoticed. */
+static maburgs::Config read_settings()
+{
+    const char *normal = getenv("LIVEVIDEO_CONFIG"), *sd = getenv("LIVEVIDEO_SD");
+    const std::string folder = sd ? sd : LINK_SD, own = folder + "/maburgs.toml", key = folder + "/mabur.key";
+    maburgs::Config config;
+    mabur::KeyLoad pairing = mabur::load_key_file(key);
+    bool found = !access(own.c_str(), F_OK), used = false;
+    if (found) {
+        try {
+            config = maburgs::load_config(own);
+            if (maburgs::derived_width(config.link) != 20)
+                throw std::runtime_error("40 MHz does not work here");
+            used = true;
+        } catch (const std::exception &e) {
+            if (pairing.is_default && has_own_key(own))
+                throw std::runtime_error(own + " has a mistake and a pairing key of its own: nothing is sent");
+            printf("link: %s\n", e.what());
+        }
+    }
+    if (!used)
+        config = maburgs::load_config(normal ? normal : "maburgs.toml");
+    if (!pairing.is_default)
+        config.link.key = pairing.key, config.link.key_is_default = false;
+    printf("link: mabur's settings: %s\n", used ? "from the SD card" : found ? "the normal ones, as the SD card's have a mistake" : "the normal ones");
+    printf("link: pairing key: %s\n", !pairing.is_default ? "from the SD card" : config.link.key_is_default ? "mabur's own, known to everybody" : "from maburgs.toml");
+    return config;
+}
+
 static int run(int channel, int power, int wait)
 {
-    const char *file = getenv("LIVEVIDEO_CONFIG"), *ends = getenv("LIVEVIDEO_LINK");
+    const char *ends = getenv("LIVEVIDEO_LINK");
     int mine = -1, theirs = -1;
     if (ends && sscanf(ends, "%d,%d", &mine, &theirs) == 2) {
         close(theirs);
         fcntl(mine, F_SETFL, O_NONBLOCK);
     }
-    maburgs::Config config = maburgs::load_config(file ? file : "maburgs.toml");
+    maburgs::Config config = read_settings();
     config.radio.channels = {static_cast<uint8_t>(channel)};
     config.radio.pin = channel;
     config.radio.relays.clear();

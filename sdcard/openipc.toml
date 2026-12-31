@@ -1,0 +1,5 @@
+# For the goggles' SD card: OPENIPC/openipc.toml. Whole numbers only. A mistake here means that nothing in this file is used; the log says where it is.
+
+channel = 64    # the drone's
+power = 10      # the Wi-Fi card's transmit power, 0 to 63 in steps of about 0.5 dB. Never without its antennas
+seconds = 60    # how long the video lasts, up to 120

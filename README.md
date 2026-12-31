@@ -87,6 +87,7 @@ These lower the risk. They are no guarantee.
 | `tests/` | The tests. The `fake_*` files stand in for the radio, the Wi-Fi card with a drone, and DJI's screen software, so no goggles are needed |
 | `tests/data/` | Recordings and reference results for the tests; its README says where they come from |
 | `docs/` | `trials.md`: how to run it on the goggles, and all results. `superpowers/plans/`: the first plan for live video, and the decisions made while building it |
+| `sdcard/` | An example of the settings file for the goggles' SD card; what else can be there is in [docs/trials.md](docs/trials.md#settings-on-the-sd-card) |
 | `notices/` | The copyright notices of the projects whose code is used here |
 
 Two more exist only on the computer where the tests are run, and are not on GitHub: `results/` (logs and pictures) and `.drone-backup/` (a drone's
@@ -115,7 +116,7 @@ The main parts of `native/`:
 
 ## What may be published
 
-- Not here, as `.gitignore` keeps them out: a drone's settings (`.drone-backup/`), logs and pictures from runs (`results/`), and the
+- Not here, as `.gitignore` keeps them out: a drone's settings (`.drone-backup/`), pairing keys (`*.key`), logs and pictures from runs (`results/`), and the
   recordings `tests/data/{first-clip.h265,keyframes.packets,live20s.packets}`. The tests that need those recordings fail without them.
 - **No built programs.** `livevideo` and `link` contain code of mabur and mabur-ground, which had no licence when this was written. Their source is not
   in this repository: building needs your own copies. Ask their author before passing on anything built.

@@ -3,6 +3,7 @@
  *
  *   livevideo live [-t SECONDS] [-n] [-O] [-f MHZ] [-o OFFSET_KHZ] [-g GAIN_DB] [-w DECODERS] [-p PORT]    -n: not on the screen, -O: no OSD
  *   livevideo card [-t SECONDS] [-n] [-O] [-c CHANNEL] [-P POWER] [-W SECONDS]    both ways, with a USB Wi-Fi card: see link.cpp
+ *       channel, power and seconds can also be in openipc.toml on the SD card (link.h); the options go first
  *   livevideo packets FILE [-t SECONDS] [-n]                 recorded packets, at their speed
  *   livevideo clip FILE.h265 [-t SECONDS] [-r PICTURES_PER_SECOND]    a recorded video, again and again
  *
@@ -35,7 +36,7 @@ static void stop(int s) { (void)s; stopped = 1; }
 
 typedef struct {
     const char *mode, *file;
-    int seconds, no_screen, no_osd, mhz, gain, decoders, port, wait;
+    int seconds, given, no_screen, no_osd, mhz, gain, decoders, port, wait;
     const char *channel, *power; /* for link */
     double offset_khz, rate;
 } options;
@@ -56,7 +57,7 @@ static int read_options(int argc, char **argv, options *o)
     optind = live ? 2 : 3;
     while ((c = getopt(argc, argv, "t:nOf:o:g:w:p:r:c:P:W:")) != -1)
         switch (c) {
-        case 't': o->seconds = atoi(optarg); break;
+        case 't': o->seconds = atoi(optarg), o->given |= 1; break;
         case 'n': o->no_screen = 1; break;
         case 'O': o->no_osd = 1; break;
         case 'f': o->mhz = atoi(optarg); break;
@@ -65,8 +66,8 @@ static int read_options(int argc, char **argv, options *o)
         case 'w': o->decoders = atoi(optarg); break;
         case 'p': o->port = atoi(optarg); break;
         case 'r': o->rate = atof(optarg); break;
-        case 'c': o->channel = optarg; break;
-        case 'P': o->power = optarg; break;
+        case 'c': o->channel = optarg, o->given |= 2; break;
+        case 'P': o->power = optarg, o->given |= 4; break;
         case 'W': o->wait = atoi(optarg); break;
         default: return -1;
         }
@@ -590,6 +591,45 @@ static void make_ring(const char *folder)
     setenv("LIVEVIDEO_RING", number, 1);
 }
 
+static int is_channel(long c) /* 20 MHz wide */
+{
+    return (c >= 1 && c <= 13) || (c >= 36 && c <= 64 && c % 4 == 0) || (c >= 100 && c <= 144 && c % 4 == 0) || (c >= 149 && c <= 177 && c % 4 == 1);
+}
+
+/* openipc.toml on the SD card: lines "channel = 64", "power = 10", "seconds = 60", and comments. With a mistake none of it is used. */
+static void read_sd(options *o)
+{
+    static char channel[16], power[16];
+    const char *folder = setting("LIVEVIDEO_SD", LINK_SD);
+    char path[600], line[1000], name[32], rest[2];
+    long value, wanted[3] = {o->seconds, atol(o->channel), atol(o->power)};
+    snprintf(path, sizeof path, "%s/openipc.toml", folder);
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        if (errno != ENOENT)
+            printf("%s: %s\n", path, strerror(errno));
+        return;
+    }
+    for (int n = 1; fgets(line, sizeof line, f); n++) {
+        line[strcspn(line, "#")] = 0;
+        if (!line[strspn(line, " \t\r\n")])
+            continue;
+        int which = sscanf(line, " %31[a-z] = %ld %1s", name, &value, rest) != 2 ? -1 : !strcmp(name, "seconds") ? 0 : !strcmp(name, "channel") ? 1 : !strcmp(name, "power") ? 2 : -1;
+        if (which < 0 || (which == 0 && (value < 1 || value > MAX_SECONDS)) || (which == 1 && !is_channel(value)) || (which == 2 && (value < 0 || value > LINK_MAX_POWER))) {
+            printf("openipc.toml, line %d: not understood or not possible, so nothing in this file is used\n", n);
+            fclose(f);
+            return;
+        }
+        if (!(o->given & 1 << which))
+            wanted[which] = value;
+    }
+    fclose(f);
+    o->seconds = wanted[0];
+    snprintf(channel, sizeof channel, "%ld", wanted[1]), snprintf(power, sizeof power, "%ld", wanted[2]);
+    o->channel = channel, o->power = power;
+    printf("openipc.toml: channel %s, power %s, %d s\n", channel, power, o->seconds);
+}
+
 /* The socket between `link` and the picture program (link.h) */
 static int make_link(void)
 {
@@ -621,15 +661,22 @@ int main(int argc, char **argv)
         return 1;
     if (live && analog_has_radio())
         return fprintf(stderr, "the Analog mod has the radio: close it, or switch the goggles off and on\n"), 1;
-    char folder[512], radio[600], link[600], wait[16], mhz[16], gain[16], *slash;
+    if (card)
+        read_sd(&s.o);
+    fflush(stdout);
+    char folder[512], time[16], radio[600], link[600], wait[16], mhz[16], gain[16], *slash;
     if (!realpath(argv[0], folder) || !(slash = strrchr(folder, '/')))
         return perror(argv[0]), 1;
     char self[512], *picture[32] = {self, "--picture"};
     strcpy(self, folder);
     *slash = 0;
     int count = 2;
-    for (int i = 1; i < argc && count < 29; i++)
+    for (int i = 1; i < argc && count < 27; i++)
         picture[count++] = argv[i];
+    if (card) {
+        snprintf(time, sizeof time, "%d", s.o.seconds);
+        picture[count++] = "-t", picture[count++] = time;
+    }
     if (s.o.seconds > BLIND_SECONDS && hottest(thermal_folder(), dji_log()) < 0) { /* the supervisor says so */
         s.o.seconds = BLIND_SECONDS;
         picture[count++] = "-t", picture[count++] = "30";

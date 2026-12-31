@@ -5,6 +5,9 @@
 #pragma once
 #include <stdint.h>
 
+/* The folder for the user's own files, all of them optional: openipc.toml (livevideo.c), maburgs.toml and mabur.key (link.cpp). Else $LIVEVIDEO_SD */
+#define LINK_SD "/mnt/media_rw/sdcard0/OPENIPC"
+
 enum { LINK_PICTURE = 1, LINK_OSD = 2, LINK_LARGEST = 4 << 20, LINK_POWER = 10, LINK_MAX_POWER = 63 };
 
 typedef struct {
