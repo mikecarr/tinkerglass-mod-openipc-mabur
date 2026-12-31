@@ -1,0 +1,13 @@
+# The repository is public. These stay on this computer:
+# a drone's settings
+.drone-backup/
+# logs and pictures from runs, which show the inside of a home
+results/
+# video and radio data recorded there; some tests need them (see README)
+tests/data/first-clip.h265
+tests/data/keyframes.packets
+tests/data/live20s.packets
+*.iqp
+
+__pycache__/
+.DS_Store

@@ -1,0 +1,160 @@
+"""The C decoder in native/ must give the same packets as the Python one."""
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from ht import iqp, receiver
+from tests import ht_tx, test_live
+from tests.test_iqp import write
+from tests.test_ldpc_stbc import PATHS, frame, header_then_packet
+from tests.test_receiver import load
+
+NATIVE = Path(__file__).parent.parent / "native"
+RECORD = struct.Struct("<QfHBBBBxx")  # start, cfo, length, mcs, ldpc, stbc, status
+
+
+class Native(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.dir.cleanup)
+        cls.program = Path(cls.dir.name) / "rxtest"
+        subprocess.run([NATIVE / "build.sh", cls.program], check=True)
+
+    def run_c(self, path, *options):
+        out = Path(self.dir.name) / "out.bin"
+        subprocess.run([self.program, path, "-o", out, *options], check=True, stdout=subprocess.DEVNULL)
+        raw, at, packets = out.read_bytes(), 0, []
+        while at < len(raw):
+            start, cfo, length, mcs, ldpc, stbc, status = RECORD.unpack_from(raw, at)
+            at += RECORD.size
+            size = length if status < 2 else 0
+            packets.append((start, cfo, mcs, bool(ldpc), stbc, length, status == 0, raw[at:at + size]))
+            at += size
+        return packets
+
+    def decode(self, x):
+        """Decode 20 MS/s samples."""
+        path = Path(self.dir.name) / "in.c64"
+        np.asarray(x, np.complex64).tofile(path)
+        return self.run_c(path, "-r")
+
+    def assert_same(self, got, want):
+        self.assertEqual([g[2:] for g in got],
+                         [(p.mcs, p.ldpc, p.stbc, p.length, p.fcs_ok, p.psdu) for p in want])
+        for g, p in zip(got, want):
+            self.assertLessEqual(abs(g[0] - p.start), 2)
+            self.assertLess(abs(g[1] - p.cfo_hz), 1000)
+
+    def test_real_recordings(self):
+        for name in ("openofdm_mcs0.dat", "openofdm_mcs1.dat"):
+            with self.subTest(name=name):
+                x = load(name)
+                want = receiver.receive(x)
+                self.assertTrue(want)
+                self.assert_same(self.decode(x), want)
+
+    def test_every_supported_mode(self):
+        for mcs in (0, 1):
+            for use_ldpc in (False, True):
+                for stbc in (False, True):
+                    for size in (20, 90, 400, 1405):
+                        with self.subTest(mcs=mcs, ldpc=use_ldpc, stbc=stbc, size=size):
+                            sent = ht_tx.packet(frame(size), mcs=mcs, use_ldpc=use_ldpc, stbc=stbc)
+                            x = ht_tx.through_air(sent, PATHS, 15, cfo_hz=40e3)
+                            want = receiver.receive(x)
+                            self.assertTrue(want[0].fcs_ok)
+                            self.assert_same(self.decode(x), want)
+
+    def test_every_packet_of_a_burst(self):
+        for gap in (120, 200, 320, 440):
+            with self.subTest(gap=gap):
+                psdus = [frame(200, seed=n) for n in range(5)]
+                quiet = np.zeros((2, gap))
+                burst = np.concatenate([np.hstack([ht_tx.packet(f, use_ldpc=True, stbc=True), quiet]) for f in psdus], axis=1)
+                x = ht_tx.through_air(burst, PATHS, 25, cfo_hz=-35e3, pad=3000)
+                x += 0.1 * np.sqrt(np.mean(np.abs(x) ** 2))
+                self.assertEqual([p[-1] for p in self.decode(x) if p[-2]], psdus)
+
+    def test_headers_that_must_not_hide_packets(self):
+        for header in (dict(announce_mcs=27), dict(reserved=0), dict(announce_mcs=123)):
+            with self.subTest(**header):
+                x = header_then_packet(**header)
+                self.assert_same(self.decode(x), receiver.receive(x))
+                self.assertEqual(self.decode(x)[-1][-1], frame(200))
+
+    def test_weak_signals_get_through_about_as_often(self):
+        python = native = 0
+        for seed in range(16):
+            psdu = frame(400, seed)
+            x = ht_tx.through_air(ht_tx.packet(psdu, use_ldpc=True, stbc=True), PATHS, 3, seed=seed)
+            python += any(p.fcs_ok for p in receiver.receive(x))
+            native += any(p[-2] for p in self.decode(x))
+        self.assertGreater(python, 8)
+        self.assertGreaterEqual(native, python - 2)
+
+    def test_noise_and_a_steady_tone_give_no_packets(self):
+        rng = np.random.default_rng(4)
+        noise = rng.normal(size=50000) + 1j * rng.normal(size=50000)
+        self.assertEqual(self.decode(noise), [])
+        self.assertEqual(self.decode(noise + 5 * np.exp(0.7j * np.arange(50000))), [])
+
+    def recording(self, **options):
+        psdus = [frame(1405, seed=n) for n in range(4)]
+        sent = np.concatenate([np.hstack([ht_tx.packet(f, use_ldpc=True, stbc=True), np.zeros((2, 250))]) for f in psdus], axis=1)
+        x = ht_tx.through_air(sent, PATHS, 20, cfo_hz=30e3)
+        x = np.concatenate([x, np.zeros(-len(x) % 125)])
+        spectrum, n = np.fft.fft(x), len(x)
+        wide = np.zeros(n // 125 * 192, complex)
+        wide[:n // 2], wide[-(n - n // 2):] = spectrum[:n // 2], spectrum[n // 2:]
+        up = np.fft.ifft(wide) * np.exp(-2j * np.pi * 0.5e6 / iqp.RATE * np.arange(len(wide)))
+        path = Path(self.dir.name) / "IQ_0001.iqp"
+        write(path, up, **options)
+        want = receiver.receive(iqp.to_20msps(iqp.read(path), -0.5e6))
+        self.assertEqual([p.psdu for p in want], psdus)
+        self.assert_same(self.run_c(path), want)
+
+    def test_recording_from_the_goggles(self):
+        self.recording()
+
+    def test_six_bit_samples_at_27_msps(self):
+        psdus = [test_live.video(n) for n in range(5)]
+        for shifts in ("same", "changing"):
+            with self.subTest(shifts=shifts):
+                data = test_live.frames(test_live.on_air(psdus), size=2000)
+                if shifts == "changing":
+                    x = test_live.on_air(psdus)
+                    data = [f[:7] + bytes([2 + n % 2]) + f[8:16] + test_live.six_bit(x[n * 2000:n * 2000 + 2000], 2 + n % 2)
+                            for n, f in enumerate(data[:len(x) // 2000])]
+                path = Path(self.dir.name) / "six.iqp"
+                path.write_bytes(b"".join(data))
+                self.assertEqual([p[-1] for p in self.run_c(path)], psdus)
+
+    def test_recording_whose_scale_changes_within_packets(self):
+        self.recording(shifts=[2, 5], size=1001)
+
+    def test_skips_silence_but_no_packets(self):
+        """Longer than the time it takes to learn the noise level; every other packet is 20 dB weaker."""
+        psdus = [frame(300, seed=n) for n in range(6)]
+        rng = np.random.default_rng(5)
+        parts = []
+        for n, f in enumerate(psdus):
+            clean = ht_tx.through_air(ht_tx.packet(f, use_ldpc=True, stbc=True), PATHS, 60, cfo_hz=-480e3, seed=n)
+            parts += [clean * (0.1 if n % 2 else 1), np.zeros(60000)]
+        x = np.concatenate([np.zeros(120000)] + parts)
+        x += 0.02 * (rng.normal(size=len(x)) + 1j * rng.normal(size=len(x)))
+        x = x[:len(x) // 125 * 125]
+        spectrum, n = np.fft.fft(x), len(x)
+        wide = np.zeros(n // 125 * 192, complex)
+        wide[:n // 2], wide[-(n - n // 2):] = spectrum[:n // 2], spectrum[n // 2:]
+        path = Path(self.dir.name) / "IQ_0002.iqp"
+        write(path, np.fft.ifft(wide), shift=2)
+        self.assertEqual([p[-1] for p in self.run_c(path)], psdus)
+
+
+if __name__ == "__main__":
+    unittest.main()

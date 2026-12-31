@@ -1,0 +1,465 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later
+ * Shows the mabur drone's video on the goggles' screen, until BACK is pressed or the time is up.
+ *
+ *   livevideo live [-t SECONDS] [-n] [-O] [-f MHZ] [-o OFFSET_KHZ] [-g GAIN_DB] [-w DECODERS] [-p PORT]    -n: not on the screen, -O: no OSD
+ *   livevideo packets FILE [-t SECONDS] [-n]                 recorded packets, at their speed
+ *   livevideo clip FILE.h265 [-t SECONDS] [-r PICTURES_PER_SECOND]    a recorded video, again and again
+ *
+ * It starts itself a second time for the picture, and for `live` the program `radio` next to it (OpenOFDM's, see
+ * radio.patch); this first one opens neither screen nor radio but sees to it that DJI's software gets both back. */
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <unistd.h>
+
+#include "gate.h"
+#include "osd.h"
+#include "screen.h"
+#include "stream.h"
+#include "supervise.h"
+
+enum { MAX_SECONDS = 120, LEAST_MEMORY = 60, RADIO_START = 60 };
+static const uint8_t DRONE[6] = {0x57, 0x42, 0x75, 0x05, 0xd6, 0x00}; /* the sender's address in mabur's packets */
+
+static volatile sig_atomic_t stopped;
+static void stop(int s) { (void)s; stopped = 1; }
+
+typedef struct {
+    const char *mode, *file;
+    int seconds, no_screen, no_osd, mhz, gain, decoders, port;
+    double offset_khz, rate;
+} options;
+
+static int read_options(int argc, char **argv, options *o)
+{
+    int c;
+    *o = (options){.seconds = 20, .mhz = 5806, .gain = -18, .decoders = 2, .port = STREAM_PORT, .offset_khz = -500, .rate = 15};
+    if (argc < 2)
+        return -1;
+    o->mode = argv[1];
+    int live = !strcmp(o->mode, "live");
+    if (!live) {
+        if ((strcmp(o->mode, "clip") && strcmp(o->mode, "packets")) || argc < 3)
+            return -1;
+        o->file = argv[2];
+    }
+    optind = live ? 2 : 3;
+    while ((c = getopt(argc, argv, "t:nOf:o:g:w:p:r:")) != -1)
+        switch (c) {
+        case 't': o->seconds = atoi(optarg); break;
+        case 'n': o->no_screen = 1; break;
+        case 'O': o->no_osd = 1; break;
+        case 'f': o->mhz = atoi(optarg); break;
+        case 'o': o->offset_khz = atof(optarg); break;
+        case 'g': o->gain = atoi(optarg); break;
+        case 'w': o->decoders = atoi(optarg); break;
+        case 'p': o->port = atoi(optarg); break;
+        case 'r': o->rate = atof(optarg); break;
+        default: return -1;
+        }
+    o->seconds = o->seconds < 1 ? 1 : o->seconds > MAX_SECONDS ? MAX_SECONDS : o->seconds;
+    return optind == argc && o->rate > 0 ? 0 : -1;
+}
+
+static const char *setting(const char *name, const char *normal)
+{
+    const char *v = getenv(name);
+    return v ? v : normal;
+}
+static const char *thermal_folder(void) { return setting("LIVEVIDEO_THERMAL", "/sys/class/thermal"); }
+static const char *dji_log(void) { return setting("LIVEVIDEO_LOG", "/blackbox/system/system.log"); }
+
+/* ---- the picture program ---- */
+
+enum { CLOSED, OPENING, OPEN };
+
+static struct {
+    options o;
+    int alive;                 /* where to tell the supervisor that we are */
+    double alive_at, begin, ending;
+    pthread_mutex_t mutex;     /* for all that follows */
+    video *video;
+    gate gate;
+    int screen, width, height, failed;
+    double showing_since;      /* in the call that gives a picture to the decoder; 0: not */
+    uint64_t us;               /* of the last packet */
+    double heard;              /* when it came */
+    int64_t packet_end;        /* its last sample, live */
+    int osd;                   /* 0: not open yet, 1: open, -1: does not work */
+    const char *fonts;
+    long good, bad, missing, pictures, damaged, osds;
+    int last_number, any;
+    double delay, most_delay;
+    double say_at;
+} s = {.mutex = PTHREAD_MUTEX_INITIALIZER, .alive = -1};
+
+/* With the mutex held; tick() looks at it without */
+static void failed_if(int failed)
+{
+    if (failed)
+        __atomic_store_n(&s.failed, 1, __ATOMIC_RELAXED);
+}
+
+static void *open_screen(void *unused)
+{
+    (void)unused;
+    int r = screen_open(s.width, s.height, &stopped);
+    pthread_mutex_lock(&s.mutex);
+    failed_if(r && !stopped && !screen_back_pressed());
+    s.gate = (gate){.held = s.gate.held}; /* the pictures since then are lost: wait for the next full one */
+    s.screen = r ? OPENING : OPEN;
+    pthread_mutex_unlock(&s.mutex);
+    return NULL;
+}
+
+/* With the mutex held */
+static void on_picture(void *unused, const picture *p)
+{
+    (void)unused;
+    s.pictures++;
+    s.damaged += !p->whole;
+    if (!gate_pass(&s.gate, p) || s.o.no_screen || s.failed || stopped)
+        return;
+    if (s.screen == CLOSED && !screen_size(p->data, p->bytes, &s.width, &s.height)) {
+        pthread_t t; /* it can take many seconds */
+        s.screen = OPENING;
+        if (pthread_create(&t, NULL, open_screen, NULL))
+            failed_if(1);
+        else
+            pthread_detach(t);
+    } else if (s.screen == OPEN) {
+        double t = stream_now();
+        __atomic_store(&s.showing_since, &t, __ATOMIC_RELAXED);
+        failed_if(screen_picture(p->data, p->bytes, p->pts_us) != 0);
+        t = 0;
+        __atomic_store(&s.showing_since, &t, __ATOMIC_RELAXED);
+        if (s.packet_end) {
+            s.delay = stream_delay(s.packet_end);
+            s.most_delay = s.delay > s.most_delay ? s.delay : s.most_delay;
+        }
+    }
+}
+
+/* With the mutex held. The video goes on without it. */
+static void on_osd(void *unused, int rows, int cols, const uint16_t *cells)
+{
+    (void)unused;
+    s.osds++;
+    if (s.screen != OPEN || s.osd < 0 || stopped)
+        return;
+    if (!s.osd)
+        s.osd = osd_open(s.fonts) ? -1 : 1;
+    if (s.osd > 0 && osd_show(rows, cols, cells))
+        s.osd = -1;
+}
+
+/* With the mutex held */
+static void take_packet(uint64_t us, int number, const uint8_t *body, int bytes)
+{
+    int step = s.any ? (number - s.last_number) & 4095 : 1;
+    int restarted = s.any && us > s.us + 1000000;
+    s.any = 1;
+    if (restarted || step < 2048) { /* now and then one comes a little late */
+        s.missing += !restarted && step ? step - 1 : 0;
+        s.last_number = number;
+    } else if (s.missing) {
+        s.missing--;
+    }
+    s.good++;
+    s.us = us > s.us ? us : s.us;
+    s.heard = stream_now();
+    video_packet(s.video, s.us, number, body, bytes);
+}
+
+static void on_packet(void *unused, const rx_packet *p)
+{
+    (void)unused;
+    pthread_mutex_lock(&s.mutex);
+    if (p->status == RX_BAD_CHECKSUM)
+        s.bad++;
+    int head = p->psdu && p->psdu[0] == 0x88 ? 26 : 24; /* video; the OSD and the drone's status come in frames of another kind (0x40) */
+    if (p->status == RX_GOOD && p->length >= head + 4 && (p->psdu[0] == 0x88 || p->psdu[0] == 0x40) && !memcmp(p->psdu + 10, DRONE, 6)) {
+        s.packet_end = p->end;
+        take_packet(p->start / 20 + 1, (p->psdu[22] | p->psdu[23] << 8) >> 4, p->psdu + head, p->length - head - 4);
+    }
+    pthread_mutex_unlock(&s.mutex);
+}
+
+/* At least five times a second. Not 0: it is time to end */
+static int tick(void *unused)
+{
+    (void)unused;
+    double t = stream_now(), showing;
+    if (t - s.alive_at >= 0.1) {
+        s.alive_at = t;
+        __atomic_load(&s.showing_since, &showing, __ATOMIC_RELAXED);
+        if (s.alive >= 0 && !(showing > 0 && t - showing > 1))
+            (void)!write(s.alive, "", 1);
+        /* Locked only if free: the decoder must not be able to hang us as well. */
+        if (!pthread_mutex_trylock(&s.mutex)) {
+            if (s.any && t - s.heard > 0.1)
+                video_poll(s.video, s.us + (uint64_t)((t - s.heard) * 1e6));
+            pthread_mutex_unlock(&s.mutex);
+        }
+    }
+    return stopped || __atomic_load_n(&s.failed, __ATOMIC_RELAXED) || screen_back_pressed() || (s.ending && t > s.ending);
+}
+
+static void say_status(void *unused, const stream_status *w)
+{
+    (void)unused;
+    double t = stream_now();
+    screen_stats c = screen_get_stats();
+    if (!s.begin)
+        s.begin = t;
+    pthread_mutex_lock(&s.mutex);
+    printf("%5.1f s:", t - s.begin);
+    if (w)
+        printf(" %.2f MS/s, dropped %lld, given up %d, waiting %d of %d, gain %d, peak %u;", w->rate / 1e6, (long long)w->pool.dropped,
+               w->pool.given_up, w->pool.most_waiting, POOL_FRAMES, w->gain, w->peak);
+    printf(" packets %ld good, %ld bad, %ld missing; pictures %ld, %ld damaged, %ld held, %ld shown, %ld errors; %.0f ms;", s.good, s.bad,
+           s.missing, s.pictures, s.damaged, s.gate.held, c.shown, c.errors, 1e3 * s.delay);
+    pthread_mutex_unlock(&s.mutex);
+    if (w)
+        printf(" cores %.2f, all %.2f;", w->cores, w->all);
+    printf(" %ld MB free, %d degrees\n", stream_free_megabytes(), hottest(thermal_folder(), dji_log()));
+    if (fflush(stdout)) /* nobody listens any more: the cable was pulled */
+        stopped = 1;
+}
+
+/* Waits until `t`, or returns 1 if it is time to end. Reports once a second. */
+static int wait_until(double t)
+{
+    for (;;) {
+        double now = stream_now();
+        if (tick(NULL))
+            return 1;
+        if (now >= s.say_at) {
+            s.say_at = now + 1;
+            say_status(NULL, NULL);
+        }
+        if (now >= t)
+            return 0;
+        usleep(1e6 * (t - now < 0.05 ? t - now : 0.05));
+    }
+}
+
+static int screen_state(void)
+{
+    pthread_mutex_lock(&s.mutex);
+    int state = s.screen;
+    pthread_mutex_unlock(&s.mutex);
+    return state;
+}
+
+/* Where the next picture starts, after the one at `at` */
+static long next_picture(const uint8_t *b, long at, long n)
+{
+    int slices = 0; /* seen in this one */
+    for (long i = at; i + 6 < n; i++) {
+        if (b[i] || b[i + 1] || b[i + 2] != 1)
+            continue;
+        int type = b[i + 3] >> 1 & 63, first = type < 32 && b[i + 5] & 128;
+        if (slices && (first || (type >= 32 && type <= 35)))
+            return i > at && !b[i - 1] ? i - 1 : i;
+        slices += type < 32;
+    }
+    return n;
+}
+
+static int play_clip(FILE *f)
+{
+    static uint8_t b[8 << 20];
+    long n = fread(b, 1, sizeof b, f), number = 0;
+    for (double t = stream_now(); n > 0;)
+        for (long at = 0, end; at < n; at = end, t += 1 / s.o.rate) {
+            /* The first picture is only to open the screen. */
+            while (screen_state() == OPENING) {
+                if (wait_until(stream_now() + 0.05))
+                    return 0;
+                at = 0, t = stream_now();
+            }
+            if (wait_until(t))
+                return 0;
+            end = next_picture(b, at, n);
+            picture p = {.data = b + at, .bytes = end - at, .whole = 1, .number = number++ & 65535, .pts_us = (uint32_t)(uint64_t)(1e6 * t)};
+            for (long i = at; i + 3 < end; i++)
+                p.key |= !b[i] && !b[i + 1] && b[i + 2] == 1 && (b[i + 3] >> 1 & 63) >= 16 && (b[i + 3] >> 1 & 63) <= 21;
+            pthread_mutex_lock(&s.mutex);
+            on_picture(NULL, &p);
+            pthread_mutex_unlock(&s.mutex);
+        }
+    return fprintf(stderr, "no video in the file\n"), 1;
+}
+
+static int play_packets(FILE *f)
+{
+    struct __attribute__((packed)) { uint32_t bytes; uint64_t us; uint16_t number; } h;
+    static uint8_t body[4096];
+    double zero = 0;
+    while (fread(&h, sizeof h, 1, f) == 1) {
+        if (h.bytes > sizeof body || fread(body, 1, h.bytes, f) != h.bytes)
+            return fprintf(stderr, "damaged file\n"), 1;
+        zero = zero ? zero : stream_now() - 1e-6 * h.us;
+        if (wait_until(zero + 1e-6 * h.us))
+            return 0;
+        pthread_mutex_lock(&s.mutex);
+        take_packet(h.us, h.number, body, h.bytes);
+        pthread_mutex_unlock(&s.mutex);
+    }
+    wait_until(stream_now() + 0.3);
+    return 0;
+}
+
+static int show_pictures(void)
+{
+    const char *config = getenv("LIVEVIDEO_CONFIG"), *alive = getenv("LIVEVIDEO_ALIVE");
+    const options *o = &s.o;
+    int r;
+    stream_result w = {0};
+    s.alive = alive ? atoi(alive) : -1;
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, stop), signal(SIGINT, stop);
+    if (s.alive >= 0)
+        fcntl(s.alive, F_SETFD, FD_CLOEXEC);
+    if (!(s.video = video_new(config ? config : "maburgs.toml", on_picture, NULL)))
+        return 1;
+    const char *fonts = getenv("LIVEVIDEO_FONTS");
+    s.fonts = fonts ? fonts : ".";
+    if (!o->no_osd)
+        video_on_osd(s.video, on_osd, NULL);
+    if (o->file) {
+        FILE *f = fopen(o->file, "rb");
+        if (!f)
+            return perror(o->file), 1;
+        s.ending = stream_now() + o->seconds;
+        r = !strcmp(o->mode, "clip") ? play_clip(f) : play_packets(f);
+    } else {
+        stream_plan plan = {.port = o->port, .seconds = o->seconds, .connect_seconds = RADIO_START, .threads = o->decoders, .gain = o->gain,
+                            .offset_hz = 1e3 * o->offset_khz, .stopped = &stopped, .on_packet = on_packet, .each_second = say_status, .tick = tick};
+        r = stream_run(&plan, &w) && !stopped && !screen_back_pressed();
+    }
+    r |= __atomic_load_n(&s.failed, __ATOMIC_RELAXED);
+    screen_stats c = screen_get_stats();
+    pthread_mutex_lock(&s.mutex); /* the screen may still be opening */
+    printf("cores: resample %.2f, find %.2f, demodulate %.2f, ldpc %.2f\n", w.started ? w.rx.seconds[RX_RESAMPLE] / w.seconds : 0,
+           w.started ? w.rx.seconds[RX_FIND] / w.seconds : 0, w.started ? w.rx.seconds[RX_DEMODULATE] / w.seconds : 0,
+           w.started ? w.rx.seconds[RX_LDPC] / w.seconds : 0);
+    printf("good=%ld bad=%ld missing=%ld dropped=%lld given_up=%d radio_lost=%lld waiting=%d pictures=%ld damaged=%ld held=%ld shown=%ld "
+           "errors=%ld osd=%ld delay_ms=%.0f cores=%.2f all=%.2f\n",
+           s.good, s.bad, s.missing, (long long)w.pool.dropped, w.pool.given_up, (long long)w.pool.radio_lost, w.pool.most_waiting,
+           s.pictures, s.damaged, s.gate.held, c.shown, c.errors, s.osds, 1e3 * s.most_delay, w.cores, w.most);
+    pthread_mutex_unlock(&s.mutex);
+    fflush(stdout);
+    if (s.osd)
+        osd_clean();
+    screen_close();
+    return r;
+}
+
+/* ---- the first program ---- */
+
+/* Keeps OpenOFDM from starting while we have the radio, and us while it runs. */
+static int lock_openofdm(void)
+{
+    char path[256];
+    const char *root = getenv("TG_RUN_ROOT");
+    snprintf(path, sizeof path, "%s/open_ofdm/view.lock", root && *root ? root : "/data/tinkerglass/run");
+    int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0666);
+    if (fd < 0)
+        return fprintf(stderr, "OpenOFDM is not installed: %s: %s\n", path, strerror(errno)), -1;
+    for (int i = 0; flock(fd, LOCK_EX | LOCK_NB); i++) { /* its menu looks at the lock for a moment now and then */
+        if (i == 60)
+            return fprintf(stderr, "OpenOFDM is running: close it with BACK first\n"), -1;
+        usleep(5000);
+    }
+    return 0;
+}
+
+/* The Analog mod uses the radio, or could not restore it since the goggles were switched on: see OpenOFDM's src/analog.h. */
+static int analog_has_radio(void)
+{
+    char path[256], mark[64], boot[64];
+    const char *folder = getenv("LIVEVIDEO_ANALOG"), *id = getenv("LIVEVIDEO_BOOT_ID");
+    folder = folder ? folder : "/data/tinkerglass/data/analog";
+    snprintf(path, sizeof path, "%s/service.lock", folder);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 ? errno != ENOENT : flock(fd, LOCK_SH | LOCK_NB))
+        return 1;
+    if (fd >= 0)
+        close(fd);
+    snprintf(path, sizeof path, "%s/radio", folder);
+    if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+        return errno != ENOENT;
+    ssize_t n = read(fd, mark, sizeof mark);
+    close(fd);
+    if ((fd = open(id ? id : "/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC)) < 0)
+        return 1;
+    ssize_t k = read(fd, boot, sizeof boot);
+    close(fd);
+    return n <= 0 || n != k || !memcmp(mark, boot, n);
+}
+
+/* The file for the samples (ring.h), in memory as our folder is. Without it they come through the socket. */
+static void make_ring(const char *folder)
+{
+    char path[600], number[16];
+    snprintf(path, sizeof path, "%s/ring", folder);
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0)
+        return;
+    unlink(path);
+    snprintf(number, sizeof number, "%d", fd);
+    setenv("LIVEVIDEO_RING", number, 1);
+}
+
+int main(int argc, char **argv)
+{
+    int second = argc > 1 && !strcmp(argv[1], "--picture");
+    if (second)
+        argv[1] = argv[0], argc--, argv++;
+    if (read_options(argc, argv, &s.o))
+        return fprintf(stderr, "livevideo live | packets FILE | clip FILE   [-t SECONDS] [-n] ...\n"), 2;
+    if (second)
+        _exit(show_pictures()); /* without DJI's libraries' own endings, as they expect the decoder to be stopped */
+
+    long memory = stream_free_megabytes();
+    if (memory >= 0 && memory < LEAST_MEMORY)
+        return fprintf(stderr, "only %ld MB of memory are free, %d are needed\n", memory, LEAST_MEMORY), 1;
+    int live = !strcmp(s.o.mode, "live");
+    if (live && lock_openofdm())
+        return 1;
+    if (live && analog_has_radio())
+        return fprintf(stderr, "the Analog mod has the radio: close it, or switch the goggles off and on\n"), 1;
+    char folder[512], radio[600], mhz[16], gain[16], *slash;
+    if (!realpath(argv[0], folder) || !(slash = strrchr(folder, '/')))
+        return perror(argv[0]), 1;
+    char self[512], *picture[32] = {self, "--picture"};
+    strcpy(self, folder);
+    *slash = 0;
+    int count = 2;
+    for (int i = 1; i < argc && count < 29; i++)
+        picture[count++] = argv[i];
+    if (s.o.seconds > BLIND_SECONDS && hottest(thermal_folder(), dji_log()) < 0) { /* the supervisor says so */
+        s.o.seconds = BLIND_SECONDS;
+        picture[count++] = "-t", picture[count++] = "30";
+    }
+    snprintf(radio, sizeof radio, "%s/radio", folder);
+    snprintf(mhz, sizeof mhz, "%d", s.o.mhz), snprintf(gain, sizeof gain, "%d", s.o.gain);
+    char *receive[] = {radio, "--iq-capture", "-f", mhz, "--gain", gain, NULL}, *restore[] = {radio, "stock", NULL};
+    setenv("LIVEVIDEO_NO_SCREEN", "1", 1);
+    if (live)
+        make_ring(folder);
+    setenv("TG_RUN_DIR", folder, 1);
+    run_plan plan = {.radio = live ? receive : NULL, .picture = picture, .restore = restore, .start_seconds = live ? RADIO_START + 30 : 30,
+                     .seconds = s.o.seconds, .temperature = thermal_folder(), .log = dji_log()};
+    int result = supervise(&plan);
+    if (!s.o.no_screen && !s.o.no_osd)
+        osd_clean(); /* if it could not do so itself */
+    return result;
+}

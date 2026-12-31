@@ -1,0 +1,45 @@
+#!/bin/sh
+# Builds the programs for the goggles in a container without network: build-goggles.sh FOLDER PROGRAM...
+# PROGRAM: radio, or one of build.sh's. Needs $OPENOFDM, $TINKERGLASS (its checkout) and $TG_STREAM (folder of tg_stream.h)
+# for radio, $MABUR and $MABUR_GROUND for livevideo and videotest.
+set -e
+here=$(cd "$(dirname "$0")/.." && pwd)
+out=$1; shift
+mkdir -p "$out"
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+mkdir "$work/src"
+cp -R "$here/native" "$here/replay" "$work/src/"
+[ -z "$MABUR" ] || { mkdir -p "$work/mabur"; cp -R "$MABUR/common" "$MABUR/third_party" "$work/mabur/"; }
+[ -z "$MABUR_GROUND" ] || { mkdir -p "$work/ground/gs"; cp -R "$MABUR_GROUND/gs/src" "$work/ground/gs/"; cp -R "$MABUR_GROUND/third_party" "$work/ground/"; }
+case " $* " in *" radio "*)
+    cp -R "$OPENOFDM/view" "$OPENOFDM/gen" "$OPENOFDM/src" "$OPENOFDM/contract.json" "$work/"
+    [ ! -d "$OPENOFDM/fw" ] || cp -R "$OPENOFDM/fw" "$work/"
+    mkdir "$work/sdk"
+    cp "$TG_STREAM/tg_stream.h" "$TINKERGLASS"/device/sdk/*.h "$work/sdk/"
+    (cd "$work" && patch -s -p1 --fuzz=0 -i src/native/radio.patch)
+    cp "$here/native/ring.h" "$work/view/";;
+esac
+cat > "$work/make.sh" <<'M'
+set -e
+bin=$(echo /opt/android-ndk-*/toolchains/llvm/prebuilt/linux-x86_64/bin)
+export CC="$bin/clang --target=aarch64-linux-android28" CXX="$bin/clang++ --target=aarch64-linux-android28 -static-libstdc++ -Wno-unused-command-line-argument" AR=$bin/llvm-ar
+[ -d /w/mabur ] && export MABUR=/w/mabur MABUR_GROUND=/w/ground
+mkdir -p /tmp/o; cd /tmp/w
+for p; do
+    if [ "$p" = radio ]; then
+        mkdir -p /tmp/radio
+        ls view/*.c | xargs -P 6 -I{} sh -c '$CC -std=gnu11 -O3 -ffast-math -mcpu=cortex-a55+fp16+dotprod -DTG_FILE_STREAM_SOCKET='\''"stream.sock"'\'' -Isdk -Igen -Iview -w -c "$1" -o "/tmp/radio/$(basename "$1").o"' sh {}
+        $CC -o /tmp/o/radio /tmp/radio/*.o -ldl -lm
+    else
+        sh src/native/build.sh /tmp/o/$p $p -mtune=cortex-a55 >&2
+    fi
+    $bin/llvm-strip /tmp/o/$p
+    echo "$p needs:" $($bin/llvm-readelf -d /tmp/o/$p | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p') >&2
+done
+tar -cf - -C /tmp/o .
+M
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$work" . |
+    docker run --rm -i --platform linux/amd64 --network none --cap-drop ALL --entrypoint sh opendji-mods-builder -c \
+    'mkdir /tmp/w && tar -xof - -C /tmp/w && ln -s /tmp/w /w 2>/dev/null; [ -d /w ] || sed -i s,/w/,/tmp/w/,g /tmp/w/make.sh; sh /tmp/w/make.sh "$@"' sh "$@" | tar -xof - -C "$out"
+case " $* " in *" livevideo "*) cp "$MABUR_GROUND/gs/bundle/maburgs.default.toml" "$out/maburgs.toml"; cp "$here"/native/fonts/*.dpf "$out/";; esac

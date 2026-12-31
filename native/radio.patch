@@ -1,0 +1,119 @@
+--- a/view/iq_capture.c
++++ b/view/iq_capture.c
+@@ -26,6 +26,8 @@
+ #include <string.h>
+ #include <sys/file.h>
+ #include <sys/ioctl.h>
++#include <sys/mman.h>
++#include "ring.h"
+ #include <sys/resource.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+@@ -1112,6 +1114,7 @@
+ 
+ static void draw_iq_dashboard(iq_cap_ctx_t *ctx, const char *headline, hud_color_t tone,
+                               const char *subline, const char *ip_hint) {
++    if (getenv("LIVEVIDEO_NO_SCREEN")) return;
+     if (!ctx->screen_ok) {
+         if (screen_open(1280, 720, iq_screen_wait) == 0) ctx->screen_ok = 1;
+         else return;
+@@ -1226,6 +1229,19 @@
+     screen_push(b);
+ }
+ 
++/* livevideo reads the samples in the ring itself: see its ring.h */
++static ring_head *g_shared;
++static iq_slot_t *shared_ring(void) {
++    const char *fd = getenv("LIVEVIDEO_RING");
++    const size_t n = RING_HEAD + IQ_RING_SLOTS * sizeof(iq_slot_t);
++    void *m = fd && ftruncate(atoi(fd), (off_t)n) == 0 ? mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED, atoi(fd), 0) : MAP_FAILED;
++    if (m == MAP_FAILED) return NULL;
++    g_shared = (ring_head *)m;
++    g_shared->size = sizeof(iq_slot_t); g_shared->places = IQ_RING_SLOTS; g_shared->written = 0;
++    __atomic_store_n(&g_shared->magic, RING_MAGIC, __ATOMIC_RELEASE);
++    return (iq_slot_t *)((char *)m + RING_HEAD);
++}
++
+ int run_iq_capture(int freq_mhz, int band_sel, int gain_db, const char *hook_path,
+                    const ofdm_settings_t *set, volatile int *stop_flag) {
+     g_iq_stop_ptr = stop_flag;
+@@ -1273,14 +1289,14 @@
+     pthread_mutex_init(&ctx.mu, NULL);
+     pthread_cond_init(&ctx.cv, NULL);
+ 
+-    ctx.ring = (iq_slot_t *)calloc(IQ_RING_SLOTS, sizeof(iq_slot_t));
++    if (!(ctx.ring = shared_ring())) ctx.ring = (iq_slot_t *)calloc(IQ_RING_SLOTS, sizeof(iq_slot_t));
+     if (!ctx.ring) {
+         if (lock_fd >= 0) close(lock_fd);
+         return 1;
+     }
+ 
+     pthread_t key_th;
+-    const int key_ok = (pthread_create(&key_th, NULL, iq_key_thread, &ctx) == 0);
++    const int key_ok = !getenv("LIVEVIDEO_NO_SCREEN") && (pthread_create(&key_th, NULL, iq_key_thread, &ctx) == 0);
+ 
+     const struct sched_param sp = { .sched_priority = 7 };
+     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0) setpriority(PRIO_PROCESS, 0, -10);
+@@ -1294,7 +1310,7 @@
+     snprintf(detail, sizeof detail, "IQ Capture %s %d MHz", ofdm_ch_label(freq_mhz), freq_mhz);
+     write_iq_home_status("amber", "IQ Capture", detail, 1);
+ 
+-    int loaded_here = 0;
++    int loaded_here = 0, not_restored = 0;
+     if (s2_radio_present()) radio_stock(1);
+     if (!radio_hooked()) {
+         fprintf(stderr, "open_ofdm_iq: loading Sparrow2 receive hook from %s\n", hook_path);
+@@ -1305,13 +1321,13 @@
+         if (hooked < 0) {
+             draw_iq_dashboard(&ctx, "RADIO DID NOT START", HUD_RED, "Press BACK and reopen IQ Capture", ip_hint);
+             for (int ms = 0; ms < 2000 && !*stop_flag; ms += 50) usleep(50000);
+-            (void)viewer_radio_back();
++            not_restored = viewer_radio_back() != 0;
+             goto cleanup;
+         }
+         loaded_here = 1;
+         draw_iq_dashboard(&ctx, "PARKING STOCK O4 SEARCH", HUD_WHITE, "Preparing gapless IQ ring...", ip_hint);
+         if (radio_park(8000, stop_flag) < 0) {
+-            (void)viewer_radio_back();
++            not_restored = viewer_radio_back() != 0;
+             goto cleanup;
+         }
+     } else if (run_dir && run_dir[0]) {
+@@ -1321,7 +1337,7 @@
+     if (radio_open() < 0) {
+         draw_iq_dashboard(&ctx, "RADIO USB OPEN FAILED", HUD_RED, "Press BACK and restart goggles if needed", ip_hint);
+         for (int ms = 0; ms < 2000 && !*stop_flag; ms += 50) usleep(50000);
+-        if (loaded_here) (void)viewer_radio_back();
++        if (loaded_here) not_restored = viewer_radio_back() != 0;
+         goto cleanup;
+     }
+ 
+@@ -1431,6 +1447,7 @@
+                         dst->len = flen;
+                         memcpy(dst->data, f->u.bytes, flen);
+                         __atomic_store_n(&ctx.wr, ctx.wr + 1u, __ATOMIC_RELEASE);
++                        if (g_shared) __atomic_store_n(&g_shared->written, ctx.wr, __ATOMIC_RELEASE);
+                         pthread_cond_signal(&ctx.cv);
+                     } else {
+                         ctx.host_drops++;
+@@ -1487,7 +1504,7 @@
+     radio_close();
+     if (loaded_here) {
+         draw_iq_dashboard(&ctx, "RESTORING DJI O4 RADIO", HUD_WHITE, "Returning radio to stock firmware...", ip_hint);
+-        (void)viewer_radio_back();
++        not_restored = viewer_radio_back() != 0;
+     }
+ 
+ cleanup:
+@@ -1501,9 +1518,9 @@
+         snprintf(p, sizeof p, "%s/%s", run_dir, TG_FILE_APP_READY);
+         unlink(p);
+     }
+-    free(ctx.ring);
++    if (!g_shared) free(ctx.ring);
+     if (lock_fd >= 0) close(lock_fd);
+-    return 0;
++    return not_restored ? 3 : 0;
+ }
+ 
+ /* ---- Video + IQ: the video receiver's frames to a client ---- */
