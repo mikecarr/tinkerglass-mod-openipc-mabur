@@ -1,0 +1,27 @@
+{
+  "schema": 3,
+  "id": "openipc",
+  "name": "OpenIPC",
+  "version": "0.1.0",
+  "sdk": "^1.0.0",
+  "summary": "Live OpenIPC (mabur) video with a USB Wi-Fi card.",
+  "description": "Shows the video and the OSD of an OpenIPC drone running mabur, received with an RTL8812AU Wi-Fi card on the goggles' USB-C port. Settings and recordings are in the folder OPENIPC on the SD card. Bench only: range and flight have never been tested.",
+  "authors": [{ "name": "The tinkerglass-mod-openipc-mabur contributors" }],
+  "license": "AGPL-3.0-or-later",
+  "links": { "source": "https://github.com/mikecarr/tinkerglass-mod-openipc-mabur" },
+  "platforms": { "zv902": "1.0.1600" },
+  "requires": { "core.menu": "^1.0.0", "core.display": "^1.0.0" },
+  "default": false,
+  "maturity": "alpha",
+  "capabilities": [
+    "transmits with a USB Wi-Fi card plugged into the goggles",
+    "shows the video on the goggles' video plane, with the OSD on top",
+    "records to the SD card and keeps its last two logs there",
+    "leaves the goggles' own radio alone"
+  ],
+  "build": { "bins": { "start": { "src": ["start.c"], "use": ["ui"] } } },
+  "assets": ["assets/*"],
+  "menu": [
+    { "label": "OpenIPC", "subtitle": "Live video with a USB Wi-Fi card", "run": "start", "kind": "app", "priority": 220, "page_label": "Watch" }
+  ]
+}

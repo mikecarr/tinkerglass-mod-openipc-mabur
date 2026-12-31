@@ -48,6 +48,8 @@ static int read_options(int argc, char **argv, options *o)
 {
     int c;
     *o = (options){.seconds = 20, .mhz = 5806, .gain = -18, .decoders = 2, .port = STREAM_PORT, .wait = 60, .channel = "64", .power = "10", .offset_khz = -500, .rate = 15};
+    if (getenv("LIVEVIDEO_SCREEN")) /* from the goggles' menu */
+        o->seconds = MAX_SECONDS;
     if (argc < 2)
         return -1;
     o->mode = argv[1];
@@ -128,9 +130,27 @@ static void failed_if(int failed)
         __atomic_store_n(&s.failed, 1, __ATOMIC_RELAXED);
 }
 
+/* The menu's program (../mod/start.c) has a message on the screen until we ask for it, with a byte to the first file number in
+ * $LIVEVIDEO_SCREEN. A byte from the second one says that the message is gone. */
+static void ask_for_screen(void)
+{
+    const char *ends = getenv("LIVEVIDEO_SCREEN");
+    int ask, answer;
+    char b;
+    if (!ends || sscanf(ends, "%d,%d", &ask, &answer) != 2 || write(ask, "", 1) != 1)
+        return;
+    struct pollfd p = {.fd = answer, .events = POLLIN};
+    for (int i = 0; i < 50 && !stopped; i++) /* 5 s, then we try without */
+        if (poll(&p, 1, 100) > 0) {
+            (void)!read(answer, &b, 1);
+            return;
+        }
+}
+
 static void *open_screen(void *unused)
 {
     (void)unused;
+    ask_for_screen();
     int r = screen_open(s.width, s.height, &stopped);
     pthread_mutex_lock(&s.mutex);
     failed_if(r && !stopped && !screen_back_pressed());
@@ -520,6 +540,8 @@ static int show_pictures(void)
         r = stream_run(&plan, &w) && !stopped && !screen_back_pressed();
     }
     r |= __atomic_load_n(&s.failed, __ATOMIC_RELAXED);
+    if (screen_back_pressed())
+        printf("BACK was pressed\n");
     pthread_mutex_lock(&s.mutex);
     s.side_stop = 1;
     pthread_cond_signal(&s.wake);

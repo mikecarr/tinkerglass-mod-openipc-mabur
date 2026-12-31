@@ -49,6 +49,31 @@ shown, 14 damaged, no decoder errors, longest pause 0.21 s, 49 to 50 degrees, at
 write took 63 ms. `livevideo` 0.15 cores with it, all programs 3.10 of 4 in the worst second. The goggles had the SD card back 0.7 s after the cable
 to the computer was pulled.
 
+### From the goggles' menu
+
+`mod/` is the same as a tinkerglass mod, so that neither a computer nor changing cables is needed. To pack it:
+
+    native/build-goggles.sh BUILD_FOLDER livevideo link
+    mod/pack.sh BUILD_FOLDER openipc-mod.zip
+
+tinkerglass installs the ZIP, after its setting for untrusted mods, and removes it again. In its console: Mods, OpenIPC, Watch. It asks for the card until that is in,
+and starts then, with the settings from the SD card (without them: 2 minutes, the longest there is). A message says what it waits for or why it ended. BACK stops it.
+The logs of the last two runs are in `OPENIPC` on the SD card: `log.txt` and `log-before.txt`.
+
+The programs are copied to `/tmp/openipc`, in memory, and removed at the end.
+
+Pack it with the tinkerglass version that the goggles have (`tg status`): the version in `$TINKERGLASS` counts. A temporary installation may have 11 MB with all
+mods together, so OpenOFDM (8 MB) had to be left out of it.
+
+Tried on 31 December 2026 with tinkerglass 0.5.0-dev-965db8e0, the drone in its low power mode (30 pictures a second), both runs ended with BACK:
+
+| Run | Seconds | Shown | Damaged | Longest pause | Temperature | Least free memory |
+|---|---|---|---|---|---|---|
+| 1 | 54 | 1602 of 1628 | 3 | 0.10 s | 50 °C | 75 MB |
+| 2, with the card left in | 77 | 2271 of 2301 | 3 | 0.31 s | 50 °C | 78 MB |
+
+No decoder errors, both recordings play to the end, and nothing was left in `/tmp`. Not seen yet on the goggles: the end after the full time, and the messages for trouble.
+
 ### Settings on the SD card
 
 `livevideo card` looks for a folder `OPENIPC` on the goggles' SD card. While the goggles are connected to a

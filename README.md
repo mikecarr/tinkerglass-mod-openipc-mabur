@@ -49,7 +49,9 @@ change the drone's settings or channel, and sends only once the card has confirm
 receives and sends nothing to the drone. That has a price: mabur encodes 60 pictures a second in two layers and leaves out the second one while no ground station answers. So 30
 pictures a second is the most it sends to these goggles, at its lowest radio speed, and it cannot adapt to a bad link.
 
-It is started from a computer over USB. It is not an installable mod, and it is not in the goggles' menu.
+It is started from a computer over USB. For the way with the card there is also an entry for the goggles' menu, packed as a tinkerglass mod (`mod/`), which
+needs no computer: it asks for the card, starts, says what it waits for or why it ended, and BACK stops it. It has been tried twice on
+the goggles, for 54 and 77 seconds, installed until the next restart only.
 
 | Part | State |
 |---|---|
@@ -57,14 +59,16 @@ It is started from a computer over USB. It is not an installable mod, and it is 
 | With the card: recording to the SD card, without the OSD; settings from it | Works on the goggles |
 | Own radio: live picture, 15 a second for 2 minutes, 30 a second for 30 seconds | Works on the goggles |
 | Betaflight OSD | Works on the goggles |
+| Entry in the goggles' menu (`mod/`): start, messages, BACK | Works on the goggles, in a temporary installation |
 | BACK, crash of the picture program, giving DJI's radio and screen back | Works on the goggles |
 | Temperature from DJI's log | Reading works on the goggles; stopping at 82 °C tested on a computer only |
 | Longer runs, delay, range, flight | Not tested |
 
 ## What protects the goggles
 
-- The programs run from `/tmp/livevideo` or, with the card, `/tmp/card`, which are in memory. Nothing is installed and `livevideo` writes nothing to `/system` or
+- The programs run from `/tmp/livevideo` or, with the card, `/tmp/card`, which are in memory. Unless you install the menu's mod, nothing is installed, and `livevideo` writes nothing to `/system` or
   `/vendor`. Its locks and the OSD's picture are files in tinkerglass's own `/data/tinkerglass/run`.
+- The menu's mod is installed and removed by tinkerglass. Its programs still run from memory, in `/tmp/openipc`.
 - A second process watches the picture program and gives the screen and DJI's radio back when it ends, crashes or hangs.
 - It stops at 82 °C, measured twice in a row. Without a temperature reading it stops after 30 s.
 - It does not start with less than 60 MB of free memory, or while OpenOFDM or the Analog mod has the radio.
@@ -75,6 +79,7 @@ These lower the risk. They are no guarantee.
 
 - Trials on the goggles, and what to look at: [docs/trials.md](docs/trials.md)
 - Build for the goggles: `native/build-goggles.sh`. Build for a computer: `native/build.sh`
+- Pack the menu's mod: `mod/pack.sh`
 - Tests: `python3 -m unittest`, with `MABUR`, `MABUR_GROUND`, `OPENOFDM`, `TINKERGLASS`, `TG_STREAM`, `DEVOURER` and `LIBUSB` set to those projects' folders
 
 ## Where things are
@@ -88,6 +93,7 @@ These lower the risk. They are no guarantee.
 | `tests/` | The tests. The `fake_*` files stand in for the radio, the Wi-Fi card with a drone, and DJI's screen software, so no goggles are needed |
 | `tests/data/` | Recordings and reference results for the tests; its README says where they come from |
 | `docs/` | `trials.md`: how to run it on the goggles, and all results. `superpowers/plans/`: the first plan for live video, and the decisions made while building it |
+| `mod/` | The entry for the goggles' menu: `start.c` is what it starts, `mod.json` describes it to tinkerglass, `pack.sh` packs it with the built programs |
 | `sdcard/` | An example of the settings file for the goggles' SD card; what else can be there is in [docs/trials.md](docs/trials.md#settings-on-the-sd-card) |
 | `notices/` | The copyright notices of the projects whose code is used here |
 
@@ -120,7 +126,7 @@ The main parts of `native/`:
 
 - Not here, as `.gitignore` keeps them out: a drone's settings (`.drone-backup/`), pairing keys (`*.key`), logs and pictures from runs (`results/`), and the
   recordings `tests/data/{first-clip.h265,keyframes.packets,live20s.packets}`. The tests that need those recordings fail without them.
-- **No built programs.** `livevideo` and `link` contain code of mabur and mabur-ground, which had no licence when this was written. Their source is not
+- **No built programs**, and so no packed mod. `livevideo` and `link` contain code of mabur and mabur-ground, which had no licence when this was written. Their source is not
   in this repository: building needs your own copies. Ask their author before passing on anything built.
 
 ## Licence
