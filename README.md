@@ -76,6 +76,43 @@ These lower the risk. They are no guarantee.
 - Build for the goggles: `native/build-goggles.sh`. Build for a computer: `native/build.sh`
 - Tests: `python3 -m unittest`, with `MABUR`, `MABUR_GROUND`, `OPENOFDM`, `TINKERGLASS`, `TG_STREAM`, `DEVOURER` and `LIBUSB` set to those projects' folders
 
+## Where things are
+
+| Folder | What it is for |
+|---|---|
+| `native/` | The programs that run on the goggles, their test programs, and the build scripts. See below |
+| `native/fonts/` | The Betaflight font for the OSD |
+| `ht/` | The first 802.11n decoder, in Python: slow, but easy to read. The tests compare the fast one in `native/` with it, and `decode.py` uses it |
+| `replay/` | The first experiment that turned a recording into video, on a computer with mabur's receive code. `livevideo` does this now; its build on a computer still uses one header from here |
+| `tests/` | The tests. The `fake_*` files stand in for the radio, the Wi-Fi card with a drone, and DJI's screen software, so no goggles are needed |
+| `tests/data/` | Recordings and reference results for the tests; its README says where they come from |
+| `docs/` | `trials.md`: how to run it on the goggles, and all results. `superpowers/plans/`: the first plan for live video, and the decisions made while building it |
+| `notices/` | The copyright notices of the projects whose code is used here |
+
+Two more exist only on the computer where the tests are run, and are not on GitHub: `results/` (logs and pictures) and `.drone-backup/` (a drone's
+original settings).
+
+In the main folder:
+
+- `card.sh` starts a run with the USB Wi-Fi card, which goes on without the computer, and later fetches its log and cleans up
+- `trial.sh` does a run with the goggles' own radio, with the computer connected
+- `decode.py` lists the packets in a recording made with OpenOFDM on the goggles
+
+The main parts of `native/`:
+
+| Files | What they do |
+|---|---|
+| `livevideo.c` | The program that shows the video. It uses the next four |
+| `video.cpp`, `gate.c` | Put packets together to pictures, with mabur's receive code; hold back pictures the decoder could not use |
+| `screen.c` | The goggles' hardware decoder and screen |
+| `osd.c` | Draws the OSD |
+| `supervise.c` | Watches the other programs and the temperature, and gives screen and radio back to DJI's software |
+| `link.cpp`, `link_usb.cpp` | The two-way link through the USB Wi-Fi card |
+| `card.c`, `card_usb.cpp` | A program that only listens with that card and counts packets |
+| `stream.c`, `pool.c`, `frames.c`, `rx.c`, `ldpc.c` | Without the card: take the samples of the goggles' own radio and decode them to packets |
+| `radio.patch` | The changes to OpenOFDM's program, which starts that radio |
+| `build-goggles.sh`, `build.sh` | Build for the goggles, or for a computer |
+
 ## What may be published
 
 - Not here, as `.gitignore` keeps them out: a drone's settings (`.drone-backup/`), logs and pictures from runs (`results/`), and the
