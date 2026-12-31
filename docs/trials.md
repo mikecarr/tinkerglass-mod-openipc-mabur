@@ -57,7 +57,9 @@ to the computer was pulled.
     mod/pack.sh BUILD_FOLDER openipc-mod.zip
 
 tinkerglass installs the ZIP, after its setting for untrusted mods, and removes it again. In its console: Mods, OpenIPC, Watch. It asks for the card until that is in,
-and starts then, with the settings from the SD card (without them: 2 minutes, the longest there is). A message says what it waits for or why it ended. BACK stops it.
+and starts then, with the settings from the SD card (without `seconds` there, or with `seconds = 0`, it lasts
+until BACK; the stop at 82 °C and the one after 30 s without a temperature stay). A message says what it waits for or why it ended.
+While the video is on, a small module in DJI's menu program (`mod/awake.c`) holds off the screensaver, which would cover the video.
 The logs of the last two runs are in `OPENIPC` on the SD card: `log.txt` and `log-before.txt`.
 
 The programs are copied to `/tmp/openipc`, in memory, and removed at the end.
@@ -72,7 +74,12 @@ Tried on 31 December 2026 with tinkerglass 0.5.0-dev-965db8e0, the drone in its 
 | 1 | 54 | 1602 of 1628 | 3 | 0.10 s | 50 °C | 75 MB |
 | 2, with the card left in | 77 | 2271 of 2301 | 3 | 0.31 s | 50 °C | 78 MB |
 
-No decoder errors, both recordings play to the end, and nothing was left in `/tmp`. Not seen yet on the goggles: the end after the full time, and the messages for trouble.
+No decoder errors, both recordings play to the end, and nothing was left in `/tmp`. These runs still had a limit of 2 minutes.
+
+Then without a limit, ended with BACK after 9.7 minutes, drone disarmed: 17334 of 17490 pictures shown, 8 damaged, no decoder errors, never searching for the
+drone, longest pause 0.37 s, 51 to 52 degrees, at least 70 MB of memory free. One update of the OSD took 1.2 s; the video went on meanwhile. The recording has
+17354 pictures. The module held off the screensaver from the start of the video to its end, and DJI's menu program did not restart. Not seen yet on the
+goggles: the end after a set time, and the messages for trouble.
 
 ### Settings on the SD card
 
@@ -99,7 +106,16 @@ be. It ends with the run. At 18 Mbit/s a minute takes about 140 MB. `-R`, or `re
 - With less than 200 MB free, or when the card is more than 5 s behind, only the recording ends.
 - The log's line `recorded:` tells the file, its pictures, the slowest write and how much was waiting at most; `no recording:` tells why there is none.
 
-The Record button does nothing here yet. Recorded on the goggles for 120 s (fourth run below): 196 MB, and it plays.
+The goggles' **Record button**, and Record in DJI's shortcut bar, work only when started from the menu. They start and stop DJI's own recorder,
+which films what the goggles show, with the OSD, and with DJI's own signs and menus; the file is DJI's usual `DJI_nnnn.MOV`. The OSD says REC meanwhile, unless it is full or
+turned off with `-O`; that will be in the recording as well. It ends with the video at the latest. The recording above goes on beside it, unless turned off
+with `record = false`. The setting **Recording** in the goggles' menu chooses between them: Both (normal), OpenIPC, DJI or Off. `record = false` on the SD card
+turns the OpenIPC one off whatever the menu says. The way to DJI's recorder is from tinkerglass's Analog mod (`mod/record.c`). Tried once
+on the goggles, from the shortcut bar, beside the OpenIPC recording: 38.3 s between the two presses gave a file of 38.32 s, 1920x1080 at 50 pictures a second,
+76 MB, without errors. The video went on meanwhile (1622 of 1652 shown, longest pause 0.27 s, 51 to 52 degrees, at least 63 MB of memory free). A Record button
+on the goggles themselves has not been tried.
+
+Recorded on the goggles for 120 s (fourth run below): 196 MB, and it plays.
 
 The last line tells the longest times: `pause_ms` between two pictures given to the decoder, `decoder_ms` in one call of it, `osd_ms` for one OSD and
 `report_ms` for one report. If `osd_ms` or `report_ms` is large and `pause_ms` is not, that was the cause. `waiting for a key picture` says why the picture

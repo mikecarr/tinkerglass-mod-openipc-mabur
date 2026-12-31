@@ -133,13 +133,30 @@ class Link(LiveVideo):
         _, drone = self.with_card("-t", 1, "-c", 144, "-P", 7) # what is asked for goes first
         self.assertEqual(drone[:2], ["open 144", "power 7"])
 
+    def test_sd_no_time_limit_is_only_for_the_menu(self):
+        (self.sd / "openipc.toml").write_text("channel = 112\nseconds = 0\n")
+        out, drone = self.with_card("-t", 1)
+        self.assertEqual(drone[0], "open 112")
+        p = self.begin("card")
+        time.sleep(3)
+        p.terminate()
+        self.assertIn("power 10, 120 s", p.communicate(timeout=10)[0])
+
+    def test_the_drones_clock_starts_again(self):
+        self.env["FAKE_PTS"] = "1"
+        got, _ = self.fly(fake=f"clock={2**32 - 2_000_000}", seconds=5) # after 71 minutes
+        self.assertEqual(got["errors"], 0)
+        times = [int(l.split()[1]) for l in self.log() if l.startswith("pts ")]
+        self.assertGreater(len(times), 100)
+        self.assertEqual(times, sorted(times))
+
     def test_sd_example(self):
         shutil.copy(ROOT / "sdcard" / "openipc.toml", self.sd)
         out, _ = self.with_card("-t", 1, "-W", 1)
         self.assertIn("openipc.toml: channel 64, power 10, 1 s", out)
 
     def test_sd_mistake_gives_the_normal_settings(self):
-        for text in ("channel = 112\npower = 64", "channel = 112\npower = 4x", "channel = 65", "chanel = 112", "channel = 112\nseconds = 121", "channel 112", "channel ="):
+        for text in ("channel = 112\npower = 64", "channel = 112\npower = 4x", "channel = 65", "chanel = 112", "channel = 112\nseconds = 121", "channel = 112\nseconds = -1", "channel 112", "channel ="):
             (self.sd / "openipc.toml").write_text(text)
             out, drone = self.with_card("-t", 1)
             self.assertEqual(drone[:2], ["open 64", "power 10"], text)

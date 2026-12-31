@@ -9,7 +9,7 @@ typedef struct {
     char **picture;          /* must write a byte to the file number in $LIVEVIDEO_ALIVE at least every 3 s */
     char **restore;          /* restores the radio if the radio program did not; returns 0 if that worked. NULL: nothing to restore */
     int start_seconds;       /* allowed for getting going */
-    int seconds;             /* after that, at most; 30 if there is no temperature to watch */
+    int seconds;             /* after that, at most; 0: no limit. 30 if there is no temperature to watch */
     const char *temperature; /* folder with thermal_zone.../temp */
     const char *log;         /* DJI's log, for goggles without such a folder */
 } run_plan;

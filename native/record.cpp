@@ -224,7 +224,7 @@ void record_picture(const picture *p)
         r->wake.notify_one();
         return;
     }
-    r->queue.push_back({{p->data, p->data + p->bytes}, p->pts_us, t});
+    r->queue.push_back({{p->data, p->data + p->bytes}, uint32_t(p->pts_us), t});
     r->waiting += p->bytes;
     r->most_waiting = std::max(r->most_waiting, r->waiting);
     r->wake.notify_one();

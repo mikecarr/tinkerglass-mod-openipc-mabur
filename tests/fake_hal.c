@@ -1,5 +1,5 @@
 /* Stand-in for DJI's libduml_hal.so and libduml_vcodec.so. Writes what is called to $FAKE_LOG, and the pictures decoded to
- * $FAKE_VIDEO. $FAKE_BUSY: seconds during which the plane is taken. $FAKE_STALL: the decoder stops after so many pictures. */
+ * $FAKE_VIDEO. $FAKE_BUSY: seconds during which the plane is taken. $FAKE_PTS: the times too. $FAKE_STALL: the decoder stops after so many pictures. */
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -117,6 +117,8 @@ EXPORT int duss_hal_vdec_decstrm(void *h, void **request)
     fwrite(AT(void *, stream, 0x20), 1, AT(uint32_t, stream, 0x40), f), fclose(f);
     AT(uint32_t, frame, 0x50) = AT(uint32_t, frame, 0x6c) = 1;
     AT(uint64_t, frame, 0x30) = AT(uint64_t, stream, 0x1c0);
+    if (getenv("FAKE_PTS"))
+        say("pts %llu", (unsigned long long)AT(uint64_t, stream, 0x1c0));
     codec.empty(codec.user[0], stream);
     codec.full(codec.user[2], frame);
     return 0;

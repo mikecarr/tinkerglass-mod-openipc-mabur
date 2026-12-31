@@ -112,14 +112,80 @@ class Start(Link):
         self.key(p, "BACK")
         self.ends(p)
 
-    def test_lasts_as_long_as_allowed_without_a_settings_file(self):
+    def test_lasts_until_back_without_a_settings_file(self):
         self.real(), self.plug_in()
         p = self.press_menu()
         self.wait_for(lambda: len(self.shown()) > 1000)
-        shown = subprocess.run(["ps", "-A", "-o", "args="], capture_output=True, text=True).stdout
-        self.assertRegex(shown, rf"{self.work.resolve()}/livevideo --picture card -t 120")
+        programs = subprocess.run(["ps", "-A", "-o", "args="], capture_output=True, text=True).stdout
+        self.assertRegex(programs, rf"{self.work.resolve()}/livevideo --picture card -t 0")
+        time.sleep(3)
+        self.assertIsNone(p.poll())
+        self.press_back()
+        log = self.ends(p)
+        self.assertIn("BACK was pressed", log)
+        self.assertGreater(float(re.search(r"shown=(\d+)", log)[1]), 100)
+
+    def test_seconds_0_means_until_back(self):
+        self.real(), self.plug_in()
+        (self.sd / "openipc.toml").write_text("seconds = 0\nrecord = false\n")
+        p = self.press_menu()
+        self.wait_for(lambda: len(self.shown()) > 1000)
+        self.assertIn("until BACK", self.so_far())
+        time.sleep(2)
+        self.assertIsNone(p.poll())
         self.press_back()
         self.ends(p)
+
+    def test_without_a_temperature_it_still_ends(self):
+        self.real(), self.plug_in()
+        p = self.press_menu(LIVEVIDEO_THERMAL=str(self.root / "none"))
+        self.wait_for(lambda: len(self.shown()) > 1000)
+        programs = subprocess.run(["ps", "-A", "-o", "args="], capture_output=True, text=True).stdout
+        self.assertRegex(programs, rf"{self.work.resolve()}/livevideo --picture card -t 0 -t 30")
+        self.press_back()
+        self.ends(p)
+
+    def test_the_menu_s_setting_for_recording(self):
+        self.plug_in()
+        self.fake("sys.exit(0)")
+        folder = self.root / "data" / "tinkerglass" / "config"
+        folder.mkdir()
+        for setting, want in ((None, "arguments card\n"), ("Both", "arguments card\n"), ("OpenIPC", "arguments card\n"),
+                              ("DJI", "arguments card -R\n"), ("Off", "arguments card -R\n")):
+            with self.subTest(setting):
+                if setting:
+                    (folder / "openipc.conf").write_text(f"recording={setting}\n")
+                p = self.press_menu()
+                self.wait_for(lambda: "arguments" in self.so_far())
+                self.wait_for(lambda: "ended with" in self.so_far())
+                self.key(p, "BACK")
+                self.assertIn(want, self.ends(p))
+
+    def test_rec_in_the_osd_while_dji_s_recorder_runs(self):
+        self.real(), self.plug_in()
+        p = self.press_menu(LIVEVIDEO_FONTS=str(ROOT / "native" / "fonts"))
+        self.wait_for(lambda: len(self.shown()) > 1000)
+        card = self.root / "display" / "overlay"
+        colour = lambda: len(card.read_bytes().replace(b"\0", b"")) if card.exists() else 0
+        time.sleep(1.5)
+        before = colour()
+        (self.root / "recording").touch()
+        self.wait_for(lambda: colour() > before + 500)
+        (self.root / "recording").unlink()
+        self.wait_for(lambda: colour() < before + 100)
+        self.press_back()
+        self.ends(p)
+
+    def test_a_long_log_keeps_what_matters(self):
+        self.plug_in()
+        self.fake("""for i in range(40000): print("link %5.1f s: linked; pictures %d, 0 damaged, and so on, and so on, and so on, and so on" % (i, i))
+print("something else"); sys.exit(1)""")
+        p = self.press_menu()
+        self.says("It ended with an error", seconds=40)
+        self.key(p, "BACK")
+        log = self.ends(p)
+        self.assertLess(len(log), 2_200_000)
+        self.assertIn("something else", log)
 
     def test_back_while_looking_for_the_drone(self):
         self.real(), self.plug_in()

@@ -175,6 +175,28 @@ int osd_show(int rows, int cols, const uint16_t *cells)
     return 0;
 }
 
+static int is_free(const uint16_t *cells)
+{
+    for (int i = 0; i < 5; i++) /* " REC " */
+        if ((cells[i] & 255) != 0 && (cells[i] & 255) != ' ')
+            return 0;
+    return 1;
+}
+
+void osd_rec(int rows, int cols, uint16_t *cells)
+{
+    static int row, col, of_rows, of_cols; /* it stays where it was, if it can */
+    if (rows != of_rows || cols != of_cols || !is_free(cells + row * cols + col)) {
+        of_rows = of_cols = 0;
+        for (int r = 0; r < rows && !of_rows; r++)
+            for (int c = cols - 5; c >= 0 && !of_rows; c--)
+                if (is_free(cells + r * cols + c))
+                    row = r, col = c, of_rows = rows, of_cols = cols;
+    }
+    for (int i = 0; i < 3 && of_rows; i++)
+        cells[row * cols + col + 1 + i] = "REC"[i];
+}
+
 void osd_clean(void)
 {
     if (o.lock < 0 && (o.lock = take_lock()) < 0)

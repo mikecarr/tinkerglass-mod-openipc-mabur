@@ -1,4 +1,4 @@
-/* osdtest FONTS: draws the OSDs from stdin (rows, cols, then rows * cols characters of 16 bits), tells the card's number after each */
+/* osdtest FONTS: draws the OSDs (with $REC: and REC) from stdin (rows, cols, then rows * cols characters of 16 bits), tells the card's number after each */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +17,8 @@ int main(int argc, char **argv)
         uint16_t *cells = malloc((size_t)size[0] * size[1] * 2);
         if (fread(cells, 2, (size_t)size[0] * size[1], stdin) != (size_t)size[0] * size[1])
             return 1;
+        if (getenv("REC"))
+            osd_rec(size[0], size[1], cells);
         int r = osd_show(size[0], size[1], cells);
         free(cells);
         tg_popup_hdr h = {0};

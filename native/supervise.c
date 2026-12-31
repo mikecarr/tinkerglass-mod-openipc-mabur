@@ -184,13 +184,14 @@ static int restore_radio(char **arguments)
 /* Until something ends the run. 0: that was no trouble */
 static int watch(const run_plan *plan, child *radio, child *picture, int alive)
 {
-    int seconds = plan->seconds, hot = 0;
+    int hot = 0;
+    double seconds = plan->seconds;
     double begin = now(), heard = begin, look = begin, seen = 0; /* seen: when there last was a temperature */
     if (hottest(plan->temperature, plan->log) >= 0) {
         seen = begin;
     } else {
         fprintf(stderr, "supervisor: no temperature to watch, so at most %d s\n", BLIND_SECONDS);
-        seconds = seconds < BLIND_SECONDS ? seconds : BLIND_SECONDS;
+        seconds = seconds && seconds < BLIND_SECONDS ? seconds : limit(BLIND_SECONDS);
     }
     for (;; usleep(20000)) {
         char bytes[64];
@@ -199,7 +200,7 @@ static int watch(const run_plan *plan, child *radio, child *picture, int alive)
             return ended_well(picture) ? 0 : (fprintf(stderr, "supervisor: the picture program failed\n"), 1);
         if (plan->radio && !running(radio))
             return fprintf(stderr, "supervisor: the radio program ended\n"), 1;
-        if (stopped || t - begin > plan->start_seconds + seconds)
+        if (stopped || (seconds && t - begin > plan->start_seconds + seconds))
             return 0;
         while (read(alive, bytes, sizeof bytes) > 0)
             heard = t;

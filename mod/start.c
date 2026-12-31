@@ -23,8 +23,9 @@
 #endif
 
 #include "tg_ui.h"
+#include "tgc.h"
 
-enum { LINE = 1000, TEXT = 200 };
+enum { LINE = 1000, TEXT = 200, LOG_MOST = 2000000 }; /* the log is in memory; this is about an hour of all lines */
 
 static volatile sig_atomic_t stopped;
 static void stop(int s) { (void)s; stopped = 1; }
@@ -211,6 +212,13 @@ static const struct { const char *in, *text, *more; int ends; } meaning[] = {
     {"another program has the screen", "Another program has the screen", "Close it first.", 1},
 };
 
+/* The setting "Recording" in the goggles' menu: ours, DJI's with the Record button (record.c), both or none */
+static int records(void)
+{
+    char v[TGC_CFG_VALUE];
+    return tgc_cfg_get("openipc", "recording", v, sizeof v) < 0 || !strcmp(v, "Both") || !strcmp(v, "OpenIPC");
+}
+
 static pid_t begin(int *output, int *asks, int *answer)
 {
     int out[2], ask[2], reply[2];
@@ -222,6 +230,7 @@ static pid_t begin(int *output, int *asks, int *answer)
         fcntl(ours[i], F_SETFD, FD_CLOEXEC), fcntl(ours[i], F_SETFL, O_NONBLOCK);
     snprintf(program, sizeof program, "%s/livevideo", work);
     snprintf(ends, sizeof ends, "%d,%d", ask[1], reply[0]);
+    int recording = records();
     pid_t pid = fork();
     if (!pid) {
         signal(SIGTERM, SIG_DFL), signal(SIGINT, SIG_DFL), signal(SIGHUP, SIG_DFL);
@@ -232,8 +241,11 @@ static pid_t begin(int *output, int *asks, int *answer)
         dup2(null, 0), dup2(out[1], 1), dup2(out[1], 2);
         close(null), close(out[1]);
         setenv("LIVEVIDEO_SCREEN", ends, 1);
+        char sign[PATH_MAX]; /* record.c's, while DJI's recorder runs */
+        snprintf(sign, sizeof sign, "%s/recording", setting("TG_RUN_DIR", "/data/tinkerglass/run/openipc"));
+        setenv("LIVEVIDEO_REC", sign, 1);
         if (!chdir(work))
-            execl(program, program, "card", (char *)NULL);
+            execl(program, program, "card", recording ? NULL : "-R", (char *)NULL);
         perror(program);
         _exit(127);
     }
@@ -249,6 +261,7 @@ static void run(void)
     size_t length = 0;
     const char *text = "Starting", *more = "";
     double left_at = 0;
+    long logged = 0;
     pid_t pid = begin(&output, &asks, &answer);
     if (pid < 0) {
         say("It cannot start", "Switch the goggles off and on.", "BACK  close");
@@ -275,7 +288,8 @@ static void run(void)
                 continue;
             }
             line[length] = 0, length = 0;
-            fprintf(log_file, "%s\n", line);
+            if (logged < LOG_MOST || !strstr(line, " s: ")) /* then without what comes every second */
+                logged += fprintf(log_file, "%s\n", line);
             back |= !strcmp(line, "BACK was pressed");
             for (size_t m = 0; m < sizeof meaning / sizeof *meaning; m++)
                 if (strstr(line, meaning[m].in)) {
@@ -335,13 +349,16 @@ static void find_assets(const char *self)
 int main(int argc, char **argv)
 {
     char path[PATH_MAX + 16];
+    int taken = 0;
     (void)argc;
     signal(SIGPIPE, SIG_IGN), signal(SIGHUP, SIG_IGN);
     signal(SIGTERM, stop), signal(SIGINT, stop);
     snprintf(work, sizeof work, "%s", setting("OPENIPC_WORK", "/tmp/openipc"));
     snprintf(path, sizeof path, "%s/lock", setting("TG_RUN_DIR", "/data/tinkerglass/run/openipc"));
     int lock = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB))
+    for (int tries = 0; lock >= 0 && (taken = flock(lock, LOCK_EX | LOCK_NB)) && tries < 20; tries++)
+        usleep(10000); /* awake.c looks at it now and then */
+    if (lock < 0 || taken)
         return fprintf(stderr, "openipc: %s: %s\n", path, strerror(errno)), 1; /* most likely pressed twice */
     find_assets(argv[0]);
     if (fill_work()) {

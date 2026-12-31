@@ -4,6 +4,7 @@
  *   livevideo live [-t SECONDS] [-n] [-O] [-f MHZ] [-o OFFSET_KHZ] [-g GAIN_DB] [-w DECODERS] [-p PORT]    -n: not on the screen, -O: no OSD
  *   livevideo card [-t SECONDS] [-n] [-O] [-c CHANNEL] [-P POWER] [-W SECONDS] [-R]    both ways, with a USB Wi-Fi card: see link.cpp
  *       -R: no recording to the SD card (record.h)
+ *       From the goggles' menu (../mod/start.c) 0 seconds, until BACK, is possible too, and normal.
  *       channel, power, seconds and record can also be in openipc.toml on the SD card (link.h); the options go first
  *   livevideo packets FILE [-t SECONDS] [-n]                 recorded packets, at their speed
  *   livevideo clip FILE.h265 [-t SECONDS] [-r PICTURES_PER_SECOND]    a recorded video, again and again
@@ -44,12 +45,15 @@ typedef struct {
     double offset_khz, rate;
 } options;
 
+/* Only there BACK works from the beginning, so only there a run may last until it is pressed. */
+static int from_menu(void) { return getenv("LIVEVIDEO_SCREEN") != NULL; }
+
 static int read_options(int argc, char **argv, options *o)
 {
     int c;
     *o = (options){.seconds = 20, .mhz = 5806, .gain = -18, .decoders = 2, .port = STREAM_PORT, .wait = 60, .channel = "64", .power = "10", .offset_khz = -500, .rate = 15};
-    if (getenv("LIVEVIDEO_SCREEN")) /* from the goggles' menu */
-        o->seconds = MAX_SECONDS;
+    if (from_menu())
+        o->seconds = 0;
     if (argc < 2)
         return -1;
     o->mode = argv[1];
@@ -77,7 +81,7 @@ static int read_options(int argc, char **argv, options *o)
         case 'W': o->wait = atoi(optarg); break;
         default: return -1;
         }
-    o->seconds = o->seconds < 1 ? 1 : o->seconds > MAX_SECONDS ? MAX_SECONDS : o->seconds;
+    o->seconds = o->seconds < 1 ? !from_menu() : o->seconds > MAX_SECONDS ? MAX_SECONDS : o->seconds;
     char *end;
     long power = strtol(o->power, &end, 10);
     return optind == argc && o->rate > 0 && end != o->power && !*end && power >= 0 && power <= LINK_MAX_POWER && o->wait >= 0 && o->wait <= 300 ? 0 : -1;
@@ -309,6 +313,8 @@ static void say_status(void *unused, const stream_status *w)
 static void *work_aside(void *unused)
 {
     static uint16_t cells[MAX_CELLS];
+    const char *sign = getenv("LIVEVIDEO_REC"); /* this file is there while DJI's recorder runs: ../mod/record.c */
+    int rec = 0;
     void *programs = NULL;
     double next = stream_now();
     s.cpu = stream_cpu_seconds(), s.cpu_at = next;
@@ -321,13 +327,19 @@ static void *work_aside(void *unused)
         until.tv_sec += until.tv_nsec / 1000000000, until.tv_nsec %= 1000000000;
         if (!s.osd_new)
             pthread_cond_timedwait(&s.wake, &s.mutex, &until);
-        int rows = s.osd_rows, cols = s.osd_cols, osd = s.osd_new && !s.side_stop, look = s.reports && s.begun && !programs;
+        int was = rec, can = !s.o.no_osd && s.screen == OPEN && !stopped;
+        rec = sign && can && !access(sign, F_OK);
+        if (rec && !s.osd_rows)
+            s.osd_rows = 20, s.osd_cols = 53; /* the drone sends no OSD */
+        int rows = s.osd_rows, cols = s.osd_cols, osd = (s.osd_new || rec != was) && !s.side_stop, look = s.reports && s.begun && !programs;
         if (osd)
             memcpy(cells, s.cells, 2 * rows * cols);
         s.osd_new = 0;
         pthread_mutex_unlock(&s.mutex);
         if (look)
             programs = stream_look_at_programs();
+        if (osd && rec)
+            osd_rec(rows, cols, cells);
         if (osd)
             draw_osd(rows, cols, cells);
         double t = stream_now();
@@ -466,6 +478,7 @@ static int show_link(double *cores)
     const char *ends = getenv("LIVEVIDEO_LINK");
     int theirs, fd, size = 0;
     double asked = 0, cpu = 0, began = 0;
+    uint64_t pts = 0;
     uint8_t *b = NULL;
     link_head h;
     if (!ends || sscanf(ends, "%d,%d", &theirs, &fd) != 2)
@@ -478,14 +491,15 @@ static int show_link(double *cores)
             return perror("link"), 1;
         if (get(fd, b, h.bytes))
             break;
-        if (!s.ending) {
-            s.ending = stream_now() + s.o.seconds;
+        if (!began) {
             cpu = stream_cpu_seconds(), began = stream_now();
+            s.ending = s.o.seconds ? began + s.o.seconds : 0;
         }
         pthread_mutex_lock(&s.mutex);
         s.begun = 1;
         if (h.kind == LINK_PICTURE) {
-            picture p = {.data = b, .bytes = h.bytes, .key = is_key(b, h.bytes), .whole = h.whole, .extra = h.extra, .pts_us = h.pts_us, .number = h.number};
+            pts = pts ? pts + (int32_t)(h.pts_us - (uint32_t)pts) : h.pts_us | 1ull << 32; /* the drone's clock starts again every 71 minutes */
+            picture p = {.data = b, .bytes = h.bytes, .key = is_key(b, h.bytes), .whole = h.whole, .extra = h.extra, .pts_us = pts, .number = h.number};
             on_picture(NULL, &p);
         } else if (h.kind == LINK_OSD && h.bytes == 2u * h.rows * h.cols) {
             on_osd(NULL, h.rows, h.cols, (const uint16_t *)b);
@@ -696,7 +710,7 @@ static void read_sd(options *o)
             continue;
         }
         int which = sscanf(line, " %31[a-z] = %ld %1s", name, &value, rest) != 2 ? -1 : !strcmp(name, "seconds") ? 0 : !strcmp(name, "channel") ? 1 : !strcmp(name, "power") ? 2 : -1;
-        if (which < 0 || (which == 0 && (value < 1 || value > MAX_SECONDS)) || (which == 1 && !is_channel(value)) || (which == 2 && (value < 0 || value > LINK_MAX_POWER))) {
+        if (which < 0 || (which == 0 && (value < 0 || value > MAX_SECONDS)) || (which == 1 && !is_channel(value)) || (which == 2 && (value < 0 || value > LINK_MAX_POWER))) {
             printf("openipc.toml, line %d: not understood or not possible, so nothing in this file is used\n", n);
             fclose(f);
             return;
@@ -705,10 +719,13 @@ static void read_sd(options *o)
             wanted[which] = value;
     }
     fclose(f);
-    o->seconds = wanted[0];
+    o->seconds = wanted[0] || from_menu() ? wanted[0] : MAX_SECONDS;
     snprintf(channel, sizeof channel, "%ld", wanted[1]), snprintf(power, sizeof power, "%ld", wanted[2]);
     o->channel = channel, o->power = power, o->no_record = no_record;
-    printf("openipc.toml: channel %s, power %s, %d s%s\n", channel, power, o->seconds, no_record ? ", no recording" : "");
+    char time[20] = "until BACK";
+    if (o->seconds)
+        snprintf(time, sizeof time, "%d s", o->seconds);
+    printf("openipc.toml: channel %s, power %s, %s%s\n", channel, power, time, no_record ? ", no recording" : "");
 }
 
 /* The socket between `link` and the picture program (link.h) */
@@ -760,7 +777,7 @@ int main(int argc, char **argv)
         if (s.o.no_record)
             picture[count++] = "-R";
     }
-    if (s.o.seconds > BLIND_SECONDS && hottest(thermal_folder(), dji_log()) < 0) { /* the supervisor says so */
+    if ((!s.o.seconds || s.o.seconds > BLIND_SECONDS) && hottest(thermal_folder(), dji_log()) < 0) { /* the supervisor says so */
         s.o.seconds = BLIND_SECONDS;
         picture[count++] = "-t", picture[count++] = "30";
     }

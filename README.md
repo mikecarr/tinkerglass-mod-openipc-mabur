@@ -51,7 +51,7 @@ pictures a second is the most it sends to these goggles, at its lowest radio spe
 
 It is started from a computer over USB. For the way with the card there is also an entry for the goggles' menu, packed as a tinkerglass mod (`mod/`), which
 needs no computer: it asks for the card, starts, says what it waits for or why it ended, and BACK stops it. It has been tried twice on
-the goggles, for 54 and 77 seconds, installed until the next restart only.
+the goggles, for 54 and 77 seconds, installed until the next restart only. Since then the limit of 2 minutes is gone for runs from the menu: 9.7 minutes at 30 pictures a second worked.
 
 | Part | State |
 |---|---|
@@ -70,6 +70,10 @@ the goggles, for 54 and 77 seconds, installed until the next restart only.
   `/vendor`. Its locks and the OSD's picture are files in tinkerglass's own `/data/tinkerglass/run`.
 - The menu's mod is installed and removed by tinkerglass. Its programs still run from memory, in `/tmp/openipc`.
 - A second process watches the picture program and gives the screen and DJI's radio back when it ends, crashes or hangs.
+- The menu's mod also has a small module inside DJI's menu program, which holds off the screensaver during the video
+  and makes the Record button start DJI's recorder. If that program crashes, tinkerglass
+  starts it again, and after three crashes in two minutes goes back to DJI's menu without mods. Holding off the screensaver was tried once,
+  for 9.7 minutes, and Record in DJI's shortcut bar once, for 38 seconds.
 - It stops at 82 °C, measured twice in a row. Without a temperature reading it stops after 30 s.
 - It does not start with less than 60 MB of free memory, or while OpenOFDM or the Analog mod has the radio.
 
@@ -93,7 +97,7 @@ These lower the risk. They are no guarantee.
 | `tests/` | The tests. The `fake_*` files stand in for the radio, the Wi-Fi card with a drone, and DJI's screen software, so no goggles are needed |
 | `tests/data/` | Recordings and reference results for the tests; its README says where they come from |
 | `docs/` | `trials.md`: how to run it on the goggles, and all results. `superpowers/plans/`: the first plan for live video, and the decisions made while building it |
-| `mod/` | The entry for the goggles' menu: `start.c` is what it starts, `mod.json` describes it to tinkerglass, `pack.sh` packs it with the built programs |
+| `mod/` | The entry for the goggles' menu: `start.c` is what it starts, `awake.c` holds off the screensaver, `record.c` makes the Record button work, `mod.json` describes it to tinkerglass, `pack.sh` packs it with the built programs |
 | `sdcard/` | An example of the settings file for the goggles' SD card; what else can be there is in [docs/trials.md](docs/trials.md#settings-on-the-sd-card) |
 | `notices/` | The copyright notices of the projects whose code is used here |
 

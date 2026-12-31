@@ -133,6 +133,22 @@ class Osd(unittest.TestCase):
         self.assertFalse(card[:-48].any())
         self.assertGreater(card[-48:, -32:, 3].max(), 200)
 
+    def test_rec(self):
+        """Where nothing is, at the right if possible; and it stays there"""
+        def shown(card, row, col):
+            h, w = card.shape[0] // 18, card.shape[1] // 50
+            return bool(card[row * h:(row + 1) * h, col * w:(col + 1) * w].any())
+        full = {(0, c): 65 for c in range(50)}
+        _, card = self.run_osd((18, 50, {}), REC="1")
+        self.assertEqual([shown(card, 0, c) for c in range(44, 50)], [False, False, True, True, True, False])
+        _, card = self.run_osd((18, 50, full), REC="1")
+        self.assertEqual([shown(card, 1, c) for c in range(44, 50)], [False, False, True, True, True, False])
+        _, card = self.run_osd((18, 50, full), (18, 50, {}), REC="1")
+        self.assertEqual((shown(card, 0, 47), shown(card, 1, 47)), (False, True))
+        everywhere = {(r, c): 65 for r in range(18) for c in range(50)}
+        self.run_osd((18, 50, everywhere), (3, 3, {}), REC="1")
+        self.assertEqual(self.code, 0) # no place: left out
+
     def test_impossible_size(self):
         lines, _ = self.run_osd((200, 200, {}), (0, 5, {}))
         self.assertEqual([x[:2] for x in lines], ["-1", "-1"])

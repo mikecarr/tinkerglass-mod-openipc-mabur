@@ -119,6 +119,21 @@ class Supervise(unittest.TestCase):
         self.assertLess(time.monotonic() - begin, 3)
         self.assertEqual(self.events(), self.HANDED_BACK)
 
+    def test_no_time_limit(self):
+        p = self.begin(seconds=0)
+        self.wait_started()
+        time.sleep(3)
+        self.assertIsNone(p.poll())
+        self.heat(83)
+        self.assertIn("83", self.finish(p, 1))
+
+    def test_no_time_limit_needs_a_temperature(self):
+        os.environ["LIVEVIDEO_BLIND"] = "2" # instead of 30
+        self.addCleanup(os.environ.pop, "LIVEVIDEO_BLIND")
+        begin = time.monotonic()
+        self.assertIn("no temperature to watch", self.finish(self.begin(zones="nothing", seconds=0), 0))
+        self.assertGreater(time.monotonic() - begin, 2)
+
     def test_too_hot(self):
         p = self.begin()
         self.wait_started()

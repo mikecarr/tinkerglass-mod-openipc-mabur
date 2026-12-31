@@ -1,7 +1,7 @@
 /* A card with a mabur drone behind it, for test_link.py: the messages are made by mabur's own code, the pictures come from $FAKE_PICTURES (H.265).
  * As the real one it sends no key picture unless asked to. What it is told and hears goes to $FAKE_LINK_LOG.
  * $FAKE_KEY: the drone's pairing key, 32 hexadecimal characters; else it has mabur's own.
- * $FAKE_LINK: "after=3 weak=1 gone=60 lose=30 lose_extra=31 deaf=1 rate=60", see below. */
+ * $FAKE_LINK: "after=3 weak=1 gone=60 lose=30 lose_extra=31 deaf=1 rate=60 clock=4290000000", see below. */
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -82,7 +82,7 @@ struct FakeCard : maburgs::LinkCard {
     mabur::UepEncoder encoder(gen_layers(), 15);
     uint16_t seq = 0, number = 0, telem = 0;
     mabur::MspSource osd({}, [&](const uint8_t* b, size_t n) { body({b, b + n}, seq); });
-    uint32_t us = 0, rcfs = 0;
+    uint32_t us = (uint32_t)value("clock=", 0), rcfs = 0;
     int epoch = 0, gone = opened == 1 ? value("gone=", 0) : 0;
     size_t at = 1; /* not the key picture */
     bool key = false, linked = false;

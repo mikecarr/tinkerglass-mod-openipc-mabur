@@ -1,0 +1,7 @@
+/* The mod's part inside DJI's menu program. SPDX-License-Identifier: AGPL-3.0-or-later */
+#pragma once
+#include "tg.h"
+
+int video_is_on(void); /* any thread */
+int record_init(const tg_host *host, const char *folder); /* the mod's run folder. 0, or -1 with a message: then the button is DJI's */
+int record_step(void); /* now and then, in our thread; 1: soon again, please */
