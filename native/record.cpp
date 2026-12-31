@@ -125,14 +125,7 @@ double free_megabytes(const std::string &folder)
 /* Is there a card, with room? */
 bool Recorder::ready()
 {
-    struct stat card, above;
-    std::string parent = folder.substr(0, folder.rfind('/'));
-    if (stat(parent.c_str(), &card)) {
-        trouble = "no SD card";
-        return false;
-    }
-    /* Without a card its folder would be one in the goggles' own memory */
-    if (!getenv("LIVEVIDEO_SD") && (stat((parent + "/..").c_str(), &above) || card.st_dev == above.st_dev)) {
+    if (!record_has_card(folder.c_str())) {
         trouble = "no SD card";
         return false;
     }
@@ -197,6 +190,17 @@ void Recorder::run()
 }
 
 } // namespace
+
+int record_has_card(const char *folder)
+{
+    struct stat card, above;
+    std::string parent = folder;
+    parent.erase(parent.rfind('/'));
+    if (stat(parent.c_str(), &card))
+        return 0;
+    /* Without a card its folder would be one in the goggles' own memory */
+    return getenv("LIVEVIDEO_SD") || (!stat((parent + "/..").c_str(), &above) && card.st_dev != above.st_dev);
+}
 
 void record_start(const char *folder)
 {

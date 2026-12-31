@@ -7,7 +7,7 @@
 >   and recovering after a lost signal have never been tested.
 > - **Honest current state:** on the bench, close together, live `1080p` with the Betaflight OSD works from one OpenIPC drone running
 >   [mabur](https://github.com/gilankpam) to **DJI Goggles 3** (`zv902`, firmware `01.00.1600`), in two ways:
->   - **both ways, with a USB Wi-Fi card** (RTL8812AU) on the goggles: **60 pictures a second** for 60 seconds, channel 64, at low transmit power;
+>   - **both ways, with a USB Wi-Fi card** (RTL8812AU) on the goggles: **60 pictures a second** for 2 minutes, recorded to the SD card, channel 64, at low transmit power;
 >   - **receiving only, with the goggles' own radio**: 15 pictures a second for 2 minutes and 30 for 30 seconds, channel 161.
 >
 >   Nothing else is validated: no other goggles, firmware, drone, card, channel or video link (such as wfb-ng).
@@ -53,7 +53,8 @@ It is started from a computer over USB. It is not an installable mod, and it is 
 
 | Part | State |
 |---|---|
-| With the card: live picture, 60 a second for 60 seconds, both ways | Works on the goggles |
+| With the card: live picture, 60 a second for 2 minutes, both ways | Works on the goggles |
+| With the card: recording to the SD card, without the OSD; settings from it | Works on the goggles |
 | Own radio: live picture, 15 a second for 2 minutes, 30 a second for 30 seconds | Works on the goggles |
 | Betaflight OSD | Works on the goggles |
 | BACK, crash of the picture program, giving DJI's radio and screen back | Works on the goggles |

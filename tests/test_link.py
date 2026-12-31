@@ -204,6 +204,33 @@ class Link(LiveVideo):
         _, drone = self.with_card("-t", 1, FAKE_KEY=self.KEY)
         self.assertIn("heard 1", drone)
 
+    def lend_the_sd_card(self):
+        """As the goggles do to a computer: its device is there, but not its folder."""
+        (self.root / "sdcard0").write_text("")
+        (self.root / "usb" / "3-1").mkdir(parents=True)
+        return dict(LIVEVIDEO_SD=str(self.root / "mnt" / "OPENIPC"), LIVEVIDEO_SD_DEVICE=str(self.root / "sdcard0"), LIVEVIDEO_USB=str(self.root / "usb"))
+
+    def test_waits_until_the_computer_gives_the_sd_card_back(self):
+        p = self.begin("card", **self.lend_the_sd_card())
+        time.sleep(2)
+        self.assertEqual(self.heard.read_text(), "")
+        (self.root / "new" / "OPENIPC").mkdir(parents=True)
+        (self.root / "new" / "OPENIPC" / "openipc.toml").write_text("channel = 112\nseconds = 1\n")
+        (self.root / "new").rename(self.root / "mnt")
+        out, err = p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 0, out + err)
+        self.assertIn("open 112", self.heard.read_text())
+        self.assertTrue((self.root / "mnt" / "OPENIPC" / "record-0000.mp4").exists())
+
+    def test_goes_on_if_the_sd_card_does_not_come_back(self):
+        env = self.lend_the_sd_card()
+        (self.root / "usb" / "3-1" / "idVendor").write_text("0bda\n") # the Wi-Fi card is in
+        t = time.time()
+        out, _ = self.with_card("-t", 1, **env)
+        self.assertGreater(time.time() - t, 10)
+        self.assertIn("the goggles did not get the SD card back", out)
+        self.assertIn("no recording: no SD card", out)
+
     # ---- recording ----
 
     def recordings(self):

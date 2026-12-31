@@ -44,9 +44,15 @@ Third run, 2026-12-31, with `[low_power] enable = false` on the drone (put back 
 60 s, 3566 of 3596 shown, 6 damaged, no decoder errors, longest pause 0.15 s, 50 degrees. The drone chose up to 18.3 Mbit/s at MCS5. Load: `link` 0.66
 cores, `livevideo` 0.09, everything mostly 1.5 to 2.6 of 4, 2.85 in the worst second. One OSD took up to 0.11 s and one report up to 0.18 s.
 
+Fourth run, 2026-12-31, as the third but 120 s, with `openipc.toml` on the SD card and recording to it: 60 pictures a second all the time, 7134 of 7188
+shown, 14 damaged, no decoder errors, longest pause 0.21 s, 49 to 50 degrees, at least 76 MB of memory free. The recording has 7157 pictures; the slowest
+write took 63 ms. `livevideo` 0.15 cores with it, all programs 3.10 of 4 in the worst second. The goggles had the SD card back 0.7 s after the cable
+to the computer was pulled.
+
 ### Settings on the SD card
 
-`livevideo card` looks for a folder `OPENIPC` on the goggles' SD card. Every file in it is optional, and is read once, at the start:
+`livevideo card` looks for a folder `OPENIPC` on the goggles' SD card. While the goggles are connected to a
+computer they lend it the SD card (eject it there before pulling the cable), so the program waits until they have it back. Every file is optional, and is read once, then:
 
 | File | What for |
 |---|---|
@@ -56,7 +62,7 @@ cores, `livevideo` 0.09, everything mostly 1.5 to 2.6 of 4, 2.85 in the worst se
 
 With a mistake in one of the first two, the normal settings are used instead and the log tells why. With a mistake in the key, or in a `maburgs.toml` that has a
 key of its own, nothing is sent: mabur's own key is known to everybody and must not replace another one unnoticed. Whoever has the card can read the key.
-The drone's own `/etc/mabur.toml` stays on the drone. Tried with a simulated drone only, not yet on the goggles.
+The drone's own `/etc/mabur.toml` stays on the drone. On the goggles only `openipc.toml` has been tried yet.
 
 ### Recording
 
@@ -68,7 +74,7 @@ be. It ends with the run. At 18 Mbit/s a minute takes about 140 MB. `-R`, or `re
 - With less than 200 MB free, or when the card is more than 5 s behind, only the recording ends.
 - The log's line `recorded:` tells the file, its pictures, the slowest write and how much was waiting at most; `no recording:` tells why there is none.
 
-The Record button does nothing here yet. Tried with a simulated drone only, not yet on the goggles.
+The Record button does nothing here yet. Recorded on the goggles for 120 s (fourth run below): 196 MB, and it plays.
 
 The last line tells the longest times: `pause_ms` between two pictures given to the decoder, `decoder_ms` in one call of it, `osd_ms` for one OSD and
 `report_ms` for one report. If `osd_ms` or `report_ms` is large and `pause_ms` is not, that was the cause. `waiting for a key picture` says why the picture

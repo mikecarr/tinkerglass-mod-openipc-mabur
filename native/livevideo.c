@@ -12,6 +12,7 @@
  * radio.patch), for `card` the program `link`; this first one opens neither screen nor radio but sees to it that DJI's software gets both back. */
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -30,7 +31,7 @@
 #include "stream.h"
 #include "supervise.h"
 
-enum { MAX_CELLS = 4096, MAX_SECONDS = 120, LEAST_MEMORY = 60, RADIO_START = 60 };
+enum { MAX_CELLS = 4096, MAX_SECONDS = 120, LEAST_MEMORY = 60, RADIO_START = 60, SD_PATIENCE = 10 };
 static const uint8_t DRONE[6] = {0x57, 0x42, 0x75, 0x05, 0xd6, 0x00}; /* the sender's address in mabur's packets */
 
 static volatile sig_atomic_t stopped;
@@ -610,6 +611,45 @@ static int is_channel(long c) /* 20 MHz wide */
     return (c >= 1 && c <= 13) || (c >= 36 && c <= 64 && c % 4 == 0) || (c >= 100 && c <= 144 && c % 4 == 0) || (c >= 149 && c <= 177 && c % 4 == 1);
 }
 
+static int wifi_card_is_in(void)
+{
+    glob_t g;
+    char pattern[300], text[8];
+    int found = 0;
+    snprintf(pattern, sizeof pattern, "%s/*/idVendor", setting("LIVEVIDEO_USB", "/sys/bus/usb/devices"));
+    if (glob(pattern, 0, NULL, &g))
+        return 0;
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        FILE *f = fopen(g.gl_pathv[i], "r");
+        found |= f && fgets(text, sizeof text, f) && !strncmp(text, "0bda", 4);
+        if (f)
+            fclose(f);
+    }
+    globfree(&g);
+    return found;
+}
+
+/* The goggles lend their SD card to a computer on the USB cable, and have it themselves again some time after the cable has gone. */
+static void wait_for_sd(int seconds)
+{
+    const char *folder = setting("LIVEVIDEO_SD", LINK_SD), *device = setting("LIVEVIDEO_SD_DEVICE", "/dev/block/vold/sdcard0");
+    double begin = stream_now(), in = 0;
+    if (access(device, F_OK) || record_has_card(folder))
+        return;
+    printf("waiting for the SD card, which the computer has\n");
+    fflush(stdout);
+    while (!record_has_card(folder)) {
+        double t = stream_now();
+        in = !wifi_card_is_in() ? 0 : in ? in : t;
+        if ((in && t - in > SD_PATIENCE) || t - begin > seconds) {
+            printf("the goggles did not get the SD card back\n");
+            return;
+        }
+        usleep(200000);
+    }
+    printf("the SD card is there after %.1f s\n", stream_now() - begin);
+}
+
 /* openipc.toml on the SD card: lines "channel = 64", "power = 10", "seconds = 60", "record = false", and comments. With a mistake none of it is used. */
 static void read_sd(options *o)
 {
@@ -681,7 +721,7 @@ int main(int argc, char **argv)
     if (live && analog_has_radio())
         return fprintf(stderr, "the Analog mod has the radio: close it, or switch the goggles off and on\n"), 1;
     if (card)
-        read_sd(&s.o);
+        wait_for_sd(s.o.wait), read_sd(&s.o);
     fflush(stdout);
     char folder[512], time[16], radio[600], link[600], wait[16], mhz[16], gain[16], *slash;
     if (!realpath(argv[0], folder) || !(slash = strrchr(folder, '/')))

@@ -8,6 +8,7 @@
 extern "C" {
 #endif
 
+int record_has_card(const char *folder);  /* is the SD card, on which this folder is or will be, there? */
 void record_start(const char *folder);    /* makes the folder, if the card is there. Else says so, and the rest does nothing */
 void record_picture(const picture *);     /* those which a decoder can use (gate.h); does not wait */
 void record_stop(double seconds, void (*still_alive)(void)); /* waits up to so long for the card, and tells what was recorded */
