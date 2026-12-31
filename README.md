@@ -72,5 +72,8 @@ These lower the risk. They are no guarantee.
   recordings `tests/data/{first-clip.h265,keyframes.packets,live20s.packets}`. The tests that need those recordings fail without them.
 - **No built programs.** `livevideo` contains code of mabur and mabur-ground, which had no licence when this was written. Their source is not
   in this repository: building needs your own copies. Ask their author before passing on anything built.
-- The parts from Falcon, OpenOFDM and tinkerglass are AGPL-3.0 ([native/LICENSE-AGPL-3.0](native/LICENSE-AGPL-3.0)), and the OSD font is
-  GPL-3.0 ([native/fonts/LICENSE-GPL3.txt](native/fonts/LICENSE-GPL3.txt)).
+
+## Licence
+
+AGPL-3.0-or-later, as tinkerglass, OpenOFDM and Falcon, of which parts are used here: see [LICENSE](LICENSE) and [NOTICE](NOTICE). The OSD
+font is GPL-3.0 ([native/fonts/LICENSE-GPL3.txt](native/fonts/LICENSE-GPL3.txt)). mabur is not covered: see above.
