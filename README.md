@@ -8,7 +8,7 @@
 > - **Honest current state:** on the bench, close together, live `1080p` with the Betaflight OSD works from one OpenIPC drone running
 >   [mabur](https://github.com/gilankpam) to **DJI Goggles 3** (`zv902`, firmware `01.00.1600`), in two ways:
 >   - **both ways, with a USB Wi-Fi card** (RTL8812AU) on the goggles: **60 pictures a second** for 2 minutes, recorded to the SD card, channel 64, at low transmit power;
->   - **receiving only, with the goggles' own radio**: 15 pictures a second for 2 minutes and 30 for 30 seconds, channel 161.
+>   - **with the goggles' own radio, no extra hardware**: both ways, 30 pictures a second for up to 74 seconds, channel 161, at the lowest transmit power.
 >
 >   Nothing else is validated: no other goggles, firmware, drone, card, channel or video link (such as wfb-ng).
 > - **Active priority:** longer runs with the card, then range on the ground.
@@ -27,6 +27,13 @@ OpenIPC, mabur, tinkerglass or Falcon.
 
 The form of these warnings follows [Falcon for Tinkerglass](https://github.com/djedenn/Tinkerglass-Mod-Falcon). Its results and guarantees
 are its own and do not apply here.
+
+![Betaflight OSD with the two lines about the link at the bottom left](docs/osd.png)
+
+The OSD in the goggles, with their own radio, from their own recording on the bench. The background is blurred on purpose, which also left a few signs of the OSD rough. The two
+lines at the bottom left are about the link, with the symbols of mabur's ground station. Above: channel, radio speed (MCS) and width with LDPC, share of the time
+the drone sends, the drone's temperature, and how many of the goggles' messages the drone hears and how strongly (dBm). Below: video data rate in Mbit/s, picture size,
+pictures a second, how unevenly they come (ms), packets lost before and after repair (%).
 
 ## Before every run
 
@@ -61,7 +68,7 @@ the goggles, for 54 and 77 seconds, installed until the next restart only. Since
 | Own radio: live picture, 15 a second for 2 minutes, 30 a second for 30 seconds | Works on the goggles |
 | Own radio, both ways (`livevideo own`): 30 a second for up to 74 seconds, the drone heard 91 to 94% of our messages | Worked on the goggles, three times |
 | Betaflight OSD | Works on the goggles |
-| Two lines about the link at the bottom left, with the symbols of mabur's ground station: channel, speed, airtime, drone temperature, messages heard by the drone; data rate, picture size, pictures a second, jitter, loss | Values tested on a computer; drawn on the goggles once |
+| Two lines about the link at the bottom left, with the symbols of mabur's ground station: channel, speed, airtime, drone temperature, messages heard by the drone; data rate, picture size, pictures a second, jitter, loss | Values tested on a computer; shown on the goggles, see the picture above |
 | Entry in the goggles' menu (`mod/`) with the card: start, messages, BACK | Works on the goggles, in a temporary installation |
 | The same with the own radio, and the Record button | Worked on the goggles three times, for 17 to 48 seconds; the Record button once. While DJI's recorder runs, all 4 cores are busy and about a fifth of the pictures is missing |
 | BACK, crash of the picture program, giving DJI's radio and screen back | Works on the goggles |
