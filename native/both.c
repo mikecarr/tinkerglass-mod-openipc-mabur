@@ -1,19 +1,23 @@
 /* Receives the drone with the goggles' own radio and our own firmware, and sends between its pictures. A trial: no video.
  *
  *   both SECONDS[:GAIN,...]  only receives: nothing is sent. 40 s at most
- *   both SECONDS[:GAIN,...] WAVE...  sends these as well (loopback.py single), in turns, as soon as the drone has been quiet for 3 ms; 30 at most, 5 a second
+ *   both SECONDS[:GAIN,...] WAVE...  sends these as well (loopback.py single), in turns, as soon as the drone, and all else that is nearly as loud, has been quiet for 3 ms;
+ *                                  30 at most, 5 a second
  *
  * GAIN: steps of 2 dB down from the most, 0 to 40; of several, up to 8, each gets an equal part of the time, and
  *       16 ms of what is received with it, from a packet on, go to out.0 (pairs of 16 bits). Without, this program looks for one and then
  *       leaves it: the radio's own choice never rests, and with each change the constant in its samples jumps.
  * Without GAINs, out.0 gets what the decoder was given in the 200 ms around when it first fell behind by 100 ms, if it did: for rxtest.
+ * With WAVEs, out.1 gets what the decoder was given around each packet that was sent: 13 ms, from about 3 ms before it, each like out.0 for rxtest.
  * Channel 161 and -4 dBm (power.h), the firmware in the current folder, and DJI's back in the end, as with send. */
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 #include "own.h"
 #include "pool.h"
@@ -27,24 +31,31 @@ static const uint8_t DRONE[6] = {0x57, 0x42, 0x75, 0x05, 0xd6, 0x00};
 static struct { int16_t iq[2 * TURNS_MOST]; size_t count; } waves[MOST_WAVES];
 static int wave_count, asked, gains[MOST_GAINS], gain_count, gain_now = -1, loudest;
 static pool *decoder;
+static int64_t loud_at; /* the end of the last block with something at least a quarter as high as the highest of the last 50 ms: it may be the drone, unreadable */
 static int64_t limit, last_asked = -BETWEEN, next_line = TURNS_RATE;
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER; /* for these: */
-static long good, bad, other, drone, missing;
+static long good, bad, other, drone, own, missing;
 static int last_number;
 static int64_t quiet_since = -1; /* in the radio's samples: the end of the drone's last packet */
 
 static long heard;
 
 /* mabur's status message, once a second (T_TELEM of its rc_proto.cpp): what the drone heard since the last one */
-static void read_status(const uint8_t *b, int length)
+static void read_status(const uint8_t *b, int length, int64_t at)
 {
     if (length < 57 || memcmp(b, "CR\x14\x04", 4))
         return;
     int ours = b[41] | b[42] << 8, others = b[43] | b[44] << 8;
     heard += ours;
-    if (ours)
-        printf("the drone heard %d of ours (%d and %d dBm) and %d of others\n", ours, b[34] - 110, b[35] - 110, others);
+    if (ours || wave_count)
+        printf("status %d at sample %lld: the drone heard %d of ours (%d and %d dBm) and %d of others\n", b[5] | b[6] << 8, (long long)at, ours, b[34] - 110, b[35] - 110, others);
+}
+
+/* Feedback, search and requests for repeats (T_RCF, T_DISC, T_NACK) go to the drone only. We have the same sender address and hear ourselves at times */
+static int is_ours(const uint8_t *b, int length)
+{
+    return length >= 4 && !memcmp(b, "CR\x14", 3) && (b[3] == 1 || b[3] == 2 || b[3] == 7);
 }
 
 static void on_packet(void *unused, const rx_packet *p)
@@ -52,12 +63,14 @@ static void on_packet(void *unused, const rx_packet *p)
     (void)unused;
     pthread_mutex_lock(&mutex);
     good += p->status == RX_GOOD, bad += p->status == RX_BAD_CHECKSUM, other += p->status != RX_GOOD && p->status != RX_BAD_CHECKSUM;
-    if (p->status == RX_GOOD && p->length >= 28 && !memcmp(p->psdu + 10, DRONE, 6)) {
+    if (p->status == RX_GOOD && p->length >= 28 && !memcmp(p->psdu + 10, DRONE, 6) && is_ours(p->psdu + 24, p->length - 28)) {
+        own++;
+    } else if (p->status == RX_GOOD && p->length >= 28 && !memcmp(p->psdu + 10, DRONE, 6)) {
         int number = (p->psdu[22] | p->psdu[23] << 8) >> 4, step = drone++ ? (number - last_number) & 4095 : 1;
         if (step && step < 2048)
             missing += step - 1, last_number = number;
         quiet_since = p->end * 28 / 25;
-        read_status(p->psdu + 24, p->length - 28);
+        read_status(p->psdu + 24, p->length - 28, quiet_since);
     }
     pthread_mutex_unlock(&mutex);
 }
@@ -134,6 +147,42 @@ static void remember(const frame_header *h, const int8_t *iq, int64_t now)
         last_left = 20, behind_at = now;
 }
 
+/* Around each packet that is sent. Straight into the file, which is in memory on the goggles: there is little of it */
+enum { AROUND = 26 };
+static given (*around)[AROUND];
+static int64_t around_from[MOST_SENT], sent_for[MOST_SENT];
+static int around_at = AROUND;
+
+static int make_around(void)
+{
+    FILE *f = fopen("out.1", "w+b");
+    size_t size = MOST_SENT * sizeof *around;
+    if (!f || ftruncate(fileno(f), size) || (around = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fileno(f), 0)) == MAP_FAILED)
+        return perror("out.1"), -1;
+    fclose(f);
+    memset(around, 0, size); /* so that it is there when it is needed */
+    return 0;
+}
+
+static void keep_around(const frame_header *h, const int8_t *iq, int64_t now)
+{
+    if (!asked || around_at == AROUND)
+        return;
+    given *g = &around[asked - 1][around_at];
+    if (!around_at++)
+        around_from[asked - 1] = now - TURNS_BLOCK;
+    g->head = *h;
+    memcpy(g->iq, iq, sizeof g->iq);
+}
+
+static void finish_around(void)
+{
+    for (int i = 0; i < asked; i++)
+        printf("packet %d for sample %lld, kept 13 ms from sample %lld\n", i, (long long)sent_for[i], (long long)around_from[i]);
+    if (around && truncate("out.1", asked * sizeof *around))
+        perror("out.1");
+}
+
 static void write_remembered(void)
 {
     FILE *f = last && behind_at ? fopen("out.0", "wb") : NULL;
@@ -157,6 +206,8 @@ static int give_to_decoder(const int16_t *iq, int lost, int64_t now)
     loudest = peak > loudest ? peak : loudest;
     for (int i = 0; i < REMEMBER; i++)
         most = peaks[i] > most ? peaks[i] : most;
+    if (peak > most / 4)
+        loud_at = now;
     while (most >> shift > 127)
         shift++;
     int8_t *out = (int8_t *)pool_room(decoder);
@@ -164,6 +215,7 @@ static int give_to_decoder(const int16_t *iq, int lost, int64_t now)
         out[i] = iq[i] >> shift;
     frame_header h = {FRAME_MAGIC, number++, 13, shift, TURNS_BLOCK, most >> shift, lost};
     remember(&h, out, now);
+    keep_around(&h, out, now);
     pool_frame(decoder, &h);
     return peak;
 }
@@ -208,15 +260,15 @@ static void on_samples(void *context, turns *t, const int16_t *iq, int64_t first
         turns_stats s = turns_so_far(t);
         pool_stats p = pool_get_stats(decoder);
         static pool_stats before;
-        printf("%2d s: %ld good, %ld bad, %ld other; drone %ld, %ld missing; asked to send %d; searched %.0f %% with %.0f %% of a core, gain %d (changed %d times), loudest %d, %ld lost, %lld skipped\n", (int)(now / TURNS_RATE), good, bad, other,
-               drone, missing, asked, 100.0 * (p.open - before.open) / (p.blocks - before.blocks + 1e-9), 100 * (p.searching - before.searching), s.gain[ANTENNA], changed, loudest, s.lost - lost_before, (long long)(p.dropped - before.dropped));
+        printf("%2d s: %ld good, %ld bad, %ld other; drone %ld, %ld missing, %ld our own; asked to send %d; searched %.0f %% with %.0f %% of a core, gain %d (changed %d times), loudest %d, %ld lost, %lld skipped\n", (int)(now / TURNS_RATE), good, bad, other,
+               drone, missing, own, asked, 100.0 * (p.open - before.open) / (p.blocks - before.blocks + 1e-9), 100 * (p.searching - before.searching), s.gain[ANTENNA], changed, loudest, s.lost - lost_before, (long long)(p.dropped - before.dropped));
         lost_before = s.lost, loudest = 0, before = p;
         next_line += TURNS_RATE;
     }
     pthread_mutex_unlock(&mutex);
-    if (wave_count && asked < MOST_SENT && quiet > QUIET && quiet < LONG && now - last_asked >= BETWEEN &&
+    if (wave_count && asked < MOST_SENT && quiet > QUIET && quiet < LONG && now - loud_at > QUIET && now - last_asked >= BETWEEN &&
         !turns_send(t, waves[asked % wave_count].iq, waves[asked % wave_count].count, now + TURNS_AHEAD + 2 * TURNS_BLOCK))
-        asked++, last_asked = now;
+        sent_for[asked++] = now + TURNS_AHEAD + 2 * TURNS_BLOCK, last_asked = now, around_at = 0;
     if (now >= limit)
         own_stopped = 2;
 }
@@ -240,7 +292,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < wave_count; i++)
         if (!(waves[i].count = own_read_samples(argv[2 + i], waves[i].iq, TURNS_MOST)))
             return 2;
-    if (own_read_firmware())
+    if (own_read_firmware() || (wave_count && make_around()))
         return 2;
     if (gain_count) {
         if (!(kept = malloc(gain_count * sizeof *kept)))
@@ -267,12 +319,13 @@ int main(int argc, char **argv)
         double air = (s.blocks + 1e-9) * TURNS_BLOCK / TURNS_RATE;
         printf("searched %.0f %% of the time outside packets; cores: resample %.2f, find %.2f, demodulate %.2f, ldpc %.2f\n", 100.0 * w.open / (w.blocks + 1e-9),
                w.seconds[RX_RESAMPLE] / air, w.seconds[RX_FIND] / air, w.seconds[RX_DEMODULATE] / air, w.seconds[RX_LDPC] / air);
-        printf("good=%ld bad=%ld other=%ld drone=%ld missing=%ld lost=%ld dropped=%lld given_up=%d gain=%d,%d,%d,%d\n", good, bad, other, drone, missing, s.lost,
+        printf("good=%ld bad=%ld other=%ld drone=%ld own=%ld missing=%ld lost=%ld dropped=%lld given_up=%d gain=%d,%d,%d,%d\n", good, bad, other, drone, own, missing, s.lost,
                (long long)p.dropped, p.given_up, s.gain[0], s.gain[1], s.gain[2], s.gain[3]);
     }
     if (!bad_end && gain_count)
         write_kept();
     write_remembered();
+    finish_around();
     printf("%ld packets sent, %ld too late, %ld withdrawn; the drone heard %ld in all\n", s.sent, s.late, s.withdrawn, heard);
     int early = own_stopped != 2;
     if (!early)

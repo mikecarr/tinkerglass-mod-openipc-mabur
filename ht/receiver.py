@@ -119,9 +119,20 @@ def _unsupported(sig):
     return "not supported yet: " + ", ".join(names) if names else None
 
 
-def _data_tones(x, first, channels, count):
-    """Data tones of each symbol; the pilots correct phase and timing drift."""
+# How far a tone's path is taken from what its neighbours show: a triangle over 3 tones to each side. A flat average would not be stable.
+_NEAR = np.maximum(0, 1 - np.abs(np.arange(-28, 29)[:, None] - HT_DATA) / 4)
+_NEAR /= _NEAR.sum(axis=1, keepdims=True)
+FOLLOW = 0.1  # of what a pair of symbols shows
+SURE = 2  # a point at least half as far out as it should be is taken for what it seems. More loses weak packets
+
+
+def _points(x, first, channels, count, bits_per_tone):
+    """Transmitted points of the data tones of each symbol, weighted by how well each was received.
+
+    The pilots correct phase and timing drift. With STBC the paths are also followed as they change, by the points themselves."""
     out = np.empty((count, len(HT_DATA)), complex)
+    channels = channels.copy()
+    tones = np.empty_like(out)
     slope = 0.0
     for n in range(count):
         y = _spectrum(x, first + n * SYM)
@@ -131,21 +142,27 @@ def _data_tones(x, first, channels, count):
         common = np.angle(p.sum())
         residual = p * np.exp(-1j * common)
         slope += 0.1 * np.sum(PILOTS * residual.imag) / max(np.sum(PILOTS**2 * np.abs(p)), 1e-12)
-        out[n] = y[HT_DATA] * np.exp(-1j * (common + slope * HT_DATA))
+        tones[n] = y[HT_DATA] * np.exp(-1j * (common + slope * HT_DATA))
+        h = channels[:, HT_DATA]
+        if len(h) == 1:
+            out[n] = tones[n] * np.conj(h[0])
+        elif n % 2:
+            # STBC: antenna 1 sends a, b and antenna 2 sends -b*, a* over two symbols.
+            even, odd = tones[n - 1], tones[n]
+            out[n - 1] = np.conj(h[0]) * even + h[1] * np.conj(odd)
+            out[n] = np.conj(h[0]) * odd - h[1] * np.conj(even)
+            a, b = (_likely(z / ((np.abs(h) ** 2).sum(axis=0) + 1e-12), bits_per_tone) for z in (out[n - 1], out[n]))
+            even, odd = even - h[0] * a + h[1] * np.conj(b), odd - h[0] * b - h[1] * np.conj(a)  # what they do not explain
+            shown = np.stack([even * np.conj(a) + odd * np.conj(b), odd * a - even * b]) / 2
+            channels[:, np.arange(-28, 29)] += FOLLOW * shown @ _NEAR.T
     return out
 
 
-def _combine(tones, channels):
-    """Transmitted points, weighted by how well each was received."""
-    h = channels[:, HT_DATA]
-    if len(h) == 1:
-        return tones * np.conj(h[0])
-    # STBC: antenna 1 sends a, b and antenna 2 sends -b*, a* over two symbols.
-    even, odd = tones[::2], tones[1::2]
-    out = np.empty_like(tones)
-    out[::2] = np.conj(h[0]) * even + h[1] * np.conj(odd)
-    out[1::2] = np.conj(h[0]) * odd - h[1] * np.conj(even)
-    return out
+def _likely(points, bits_per_tone):
+    """The points that were sent; only those in real doubt are nearer to 0, and so count less."""
+    most = np.sqrt(1 / bits_per_tone)
+    real = np.clip(SURE * points.real, -most, most)
+    return real if bits_per_tone == 1 else real + 1j * np.clip(SURE * points.imag, -most, most)
 
 
 def _soft_bits(points, bits_per_tone):
@@ -217,7 +234,7 @@ def _decode_at(x, ltf):
         channels[1, HT_TONES] = (training[0] + training[1]) / 2
     else:
         channels[0, HT_TONES] = training[0]
-    soft = _soft_bits(_combine(_data_tones(y, first_data + base, channels, count), channels), bits_per_tone)
+    soft = _soft_bits(_points(y, first_data + base, channels, count, bits_per_tone), bits_per_tone)
     if sig["ldpc"]:
         scrambled, _ = ldpc.decode(soft.ravel(), layout)
     else:

@@ -102,7 +102,7 @@ struct rx {
     int floor_at, floor_count, floors_known;
 };
 
-static struct { float w1[3][2][16], w2[3][2][4], stf_re[16], stf_im[16]; float polarity[127]; uint8_t scrambler[127]; float sign_a[128], sign_b[128]; } T;
+static struct { float w1[3][2][16], w2[3][2][4], stf_re[16], stf_im[16]; float polarity[127]; uint8_t scrambler[127]; float sign_a[128], sign_b[128], is_data[60], near[60]; } T;
 
 static const int8_t L_LTF[53] = { /* tones -26 to 26 */
     1, 1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 1, 1, -1, -1, 1, 1, -1, 1, -1, 1, 1, 1, 1, 0,
@@ -168,6 +168,14 @@ static void fft(spectrum *a)
 
 static void make_tables(void)
 {
+    for (int i = 0; i < 57; i++)
+        T.is_data[i] = i != 28 && i != 7 && i != 21 && i != 35 && i != 49; /* of tones -28 to 28 */
+    for (int i = 0; i < 57; i++) {
+        float sum = 0;
+        for (int j = i < 3 ? 0 : i - 3; j < 57 && j <= i + 3; j++)
+            sum += T.is_data[j] * (4 - abs(i - j));
+        T.near[i] = 0.1f / 2 / sum; /* a tenth of what a pair of symbols shows, and two symbols show it */
+    }
     if (L_DATA[0])
         return;
     for (int k = 0; k < 3; k++) {
@@ -469,15 +477,47 @@ static void job_symbol(rx_work *w, const rx_job *j, const tuned *t, int64_t at, 
     symbol(t, w->re + (at - w->base), w->im + (at - w->base), at - j->from, s);
 }
 
+static inline float within(float x, float most) { return fminf(fmaxf(x, -most), most); }
+
+/* What `e` shows at the data tones, as an average with a triangle over 3 tones to each side, moves the path `h`. A flat average would not be stable. */
+static void follow(float *restrict h, const float *restrict e)
+{
+    float padded[SPAN + 8] = {0}, *x = padded + 4;
+    for (int i = 0; i < SPAN; i++)
+        x[i] = e[i] * T.is_data[i];
+    for (int i = 0; i < SPAN; i++)
+        h[i] += T.near[i] * (4 * x[i] + 3 * (x[i - 1] + x[i + 1]) + 2 * (x[i - 2] + x[i + 2]) + x[i - 3] + x[i + 3]);
+}
+
+/* The two paths of STBC may change within a packet: the points a and b, weighted as they are for the soft bits, show how. y: the two symbols. As in ht/receiver.py */
+static inline __attribute__((always_inline)) void follow_paths(float y[restrict 2][2][SPAN], float h[restrict 2][2][SPAN], float point[restrict 2][2][SPAN], int per_tone)
+{
+    enum { SURE = 2 };
+    float most = per_tone == 1 ? 1 : sqrtf(0.5f), shown[2][2][SPAN];
+    for (int i = 0; i < SPAN; i++) {
+        float h0r = h[0][0][i], h0i = h[0][1][i], h1r = h[1][0][i], h1i = h[1][1][i];
+        float scale = SURE / (h0r * h0r + h0i * h0i + h1r * h1r + h1i * h1i + 1e-12f);
+        float ar = within(scale * point[0][0][i], most), ai = per_tone == 1 ? 0 : within(scale * point[0][1][i], most);
+        float br = within(scale * point[1][0][i], most), bi = per_tone == 1 ? 0 : within(scale * point[1][1][i], most);
+        /* what they do not explain */
+        float er = y[0][0][i] - (h0r * ar - h0i * ai) + (h1r * br + h1i * bi), ei = y[0][1][i] - (h0r * ai + h0i * ar) + (h1i * br - h1r * bi);
+        float or = y[1][0][i] - (h0r * br - h0i * bi) - (h1r * ar + h1i * ai), oi = y[1][1][i] - (h0r * bi + h0i * br) - (h1i * ar - h1r * ai);
+        shown[0][0][i] = er * ar + ei * ai + or * br + oi * bi, shown[0][1][i] = ei * ar - er * ai + oi * br - or * bi;
+        shown[1][0][i] = or * ar - oi * ai - er * br + ei * bi, shown[1][1][i] = or * ai + oi * ar - er * bi - ei * br;
+    }
+    for (int a = 0; a < 2; a++)
+        follow(h[a][0], shown[a][0]), follow(h[a][1], shown[a][1]);
+}
+
 /* Soft bits of the data symbols. The pilots correct phase and timing drift. */
 static void data_symbols(rx_work *work, const rx_job *job, const tuned *t, const spectrum *h)
 {
     int antennas = job->antennas, count = job->count, per_tone = job->per_tone;
     int64_t first = job->ht_ltf + antennas * SYM;
     float *soft = work->soft;
-    float slope = 0, re[2][SPAN], im[2][SPAN], hr[2][SPAN], hi[2][SPAN];
+    float slope = 0, z[2][2][SPAN], path[2][2][SPAN]; /* of each symbol or antenna, the real and the imaginary part */
     for (int a = 0; a < antennas; a++)
-        in_order(&h[a], hr[a], hi[a]);
+        in_order(&h[a], path[a][0], path[a][1]);
 
     for (int n = 0; n < count; n++) {
         spectrum y;
@@ -491,7 +531,7 @@ static void data_symbols(rx_work *work, const rx_job *job, const tuned *t, const
             cf e = {0, 0};
             for (int a = 0; a < antennas; a++) {
                 float s = (antennas == 1 ? PILOT_SIGNS : PILOT_SIGNS_TWO[a])[(n + i) % 4] * T.polarity[(n + 3) % 127];
-                e.re += h[a].re[k] * s, e.im += h[a].im[k] * s;
+                e.re += path[a][0][PILOTS[i] + 28] * s, e.im += path[a][1][PILOTS[i] + 28] * s;
             }
             p[i] = mul((cf){y.re[k] * e.re + y.im[k] * e.im, y.im[k] * e.re - y.re[k] * e.im}, undo[i]);
             total.re += p[i].re, total.im += p[i].im;
@@ -512,34 +552,38 @@ static void data_symbols(rx_work *work, const rx_job *job, const tuned *t, const
         v4 turn = {{w[0].re, w[1].re, w[2].re, w[3].re}, {w[0].im, w[1].im, w[2].im, w[3].im}};
         v4 next = times(turn, vdupq_n_f32(four.re), vdupq_n_f32(four.im));
         float32x4_t er = vdupq_n_f32(eight.re), ei = vdupq_n_f32(eight.im);
-        float yr[SPAN + 4], yi[SPAN + 4], *zr = re[n & 1], *zi = im[n & 1];
+        float yr[SPAN + 4], yi[SPAN + 4], *zr = z[n & 1][0], *zi = z[n & 1][1];
         in_order(&y, yr, yi);
         for (int i = 0; i < SPAN; i += 4) {
-            v4 z = times((v4){vld1q_f32(yr + i), vld1q_f32(yi + i)}, turn.re, turn.im);
-            vst1q_f32(zr + i, z.re), vst1q_f32(zi + i, z.im);
+            v4 s = times((v4){vld1q_f32(yr + i), vld1q_f32(yi + i)}, turn.re, turn.im);
+            vst1q_f32(zr + i, s.re), vst1q_f32(zi + i, s.im);
             v4 after = times(turn, er, ei);
             turn = next, next = after;
         }
 
-        float or[SPAN], oi[SPAN];
+        float point[2][2][SPAN], (*h0)[SPAN] = path[0], (*h1)[SPAN] = path[1];
         if (antennas == 1) {
             for (int i = 0; i < SPAN; i++) {
-                or[i] = zr[i] * hr[0][i] + zi[i] * hi[0][i];
-                oi[i] = zi[i] * hr[0][i] - zr[i] * hi[0][i];
+                point[0][0][i] = zr[i] * h0[0][i] + zi[i] * h0[1][i];
+                point[0][1][i] = zi[i] * h0[0][i] - zr[i] * h0[1][i];
             }
-            soft = put_soft(soft, or, oi, per_tone);
+            soft = put_soft(soft, point[0][0], point[0][1], per_tone);
         } else if (n & 1) {
             /* STBC: antenna 1 sends a, b and antenna 2 sends -b*, a* over two symbols. */
             for (int i = 0; i < SPAN; i++) {
-                or[i] = hr[0][i] * re[0][i] + hi[0][i] * im[0][i] + hr[1][i] * re[1][i] + hi[1][i] * im[1][i];
-                oi[i] = hr[0][i] * im[0][i] - hi[0][i] * re[0][i] + hi[1][i] * re[1][i] - hr[1][i] * im[1][i];
+                point[0][0][i] = h0[0][i] * z[0][0][i] + h0[1][i] * z[0][1][i] + h1[0][i] * z[1][0][i] + h1[1][i] * z[1][1][i];
+                point[0][1][i] = h0[0][i] * z[0][1][i] - h0[1][i] * z[0][0][i] + h1[1][i] * z[1][0][i] - h1[0][i] * z[1][1][i];
             }
-            soft = put_soft(soft, or, oi, per_tone);
             for (int i = 0; i < SPAN; i++) {
-                or[i] = hr[0][i] * re[1][i] + hi[0][i] * im[1][i] - hr[1][i] * re[0][i] - hi[1][i] * im[0][i];
-                oi[i] = hr[0][i] * im[1][i] - hi[0][i] * re[1][i] - hi[1][i] * re[0][i] + hr[1][i] * im[0][i];
+                point[1][0][i] = h0[0][i] * z[1][0][i] + h0[1][i] * z[1][1][i] - h1[0][i] * z[0][0][i] - h1[1][i] * z[0][1][i];
+                point[1][1][i] = h0[0][i] * z[1][1][i] - h0[1][i] * z[1][0][i] - h1[1][i] * z[0][0][i] + h1[0][i] * z[0][1][i];
             }
-            soft = put_soft(soft, or, oi, per_tone);
+            soft = put_soft(soft, point[0][0], point[0][1], per_tone);
+            soft = put_soft(soft, point[1][0], point[1][1], per_tone);
+            if (per_tone == 1)
+                follow_paths(z, path, point, 1);
+            else
+                follow_paths(z, path, point, 2);
         }
     }
 }

@@ -7,6 +7,7 @@ from tests import ht_tx
 
 SENDER = bytes.fromhex("57427505d600")  # mabur's fixed 802.11 sender address
 PATHS = [[0.9, 0, 0.3j, 0.1], [0.5j, 0.4, 0, -0.2]]
+LATER = [[0.4 * np.exp(1.2j) * c for c in PATHS[0]], [np.exp(-0.9j) * c for c in PATHS[1]]]  # as much as on the goggles on 2027-01-01 within a long packet
 
 
 def frame(size, seed=1):
@@ -65,6 +66,16 @@ class BackToBack(unittest.TestCase):
                 x = ht_tx.through_air(burst, PATHS, 25, cfo_hz=-35e3, pad=3000)
                 x += 0.1 * np.sqrt(np.mean(np.abs(x) ** 2))
                 self.assertEqual([p.psdu for p in receiver.receive(x) if p.fcs_ok], psdus)
+
+
+class Changing(unittest.TestCase):
+    def test_follows_paths_that_change_within_a_packet(self):
+        for mcs in (0, 1):
+            for seed in range(3):
+                with self.subTest(mcs=mcs, seed=seed):
+                    psdu = frame(1405, seed)
+                    x = ht_tx.through_air(ht_tx.packet(psdu, mcs=mcs, use_ldpc=True, stbc=True), PATHS, 20, 30e3, seed, later=LATER)
+                    self.assertEqual([(p.fcs_ok, p.psdu) for p in receiver.receive(x)], [(True, psdu)])
 
 
 def header_then_packet(**header):

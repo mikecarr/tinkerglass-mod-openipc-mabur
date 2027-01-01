@@ -71,6 +71,46 @@ class Both(unittest.TestCase):
             self.assertLess(at % EVERY + 4096, EVERY)
         self.assertGreaterEqual(min(np.diff(sent)), 22.4e6 / 5 - EVERY)
         self.assertEqual(log[-1][0], "stock")
+        # what was received from just before each of them on
+        places = [(int(a), int(b)) for a, b in re.findall(r"packet \d+ for sample (\d+), kept 13 ms from sample (\d+)", said)]
+        self.assertEqual([a for a, _ in places], sent)
+        kept = np.fromfile(self.folder / "out.1", np.uint8).reshape(len(sent), 26, 16 + 2 * 11200)[:, :, 16:].astype(np.int8).reshape(len(sent), -1)
+        air = np.fromfile(self.folder / "air", np.int16)
+        for (at, first), part in zip(places, kept):
+            self.assertTrue(first < at - 11200 and at + 8 * 22400 < first + 26 * 11200)
+            there = air[2 * first:2 * first + len(part)]
+            self.assertGreater(np.corrcoef(part, there)[0, 1], 0.99)
+
+    def test_waits_for_what_it_cannot_read(self):
+        """The drone's packets arrive damaged at times, and it hears nothing while it sends those either."""
+        loud = self.busy + 2000, self.busy + 2000 + 8 * 22400
+        one = np.random.default_rng(7).normal(0, 8, (2 * EVERY, 2))
+        one[:EVERY] = np.fromfile(self.folder / "air", np.int16).reshape(-1, 2)[:EVERY]
+        one[loud[0]:loud[1]] += np.random.default_rng(8).normal(0, 700, (loud[1] - loud[0], 2))
+        np.tile(one.round().astype(np.int16), (PICTURES // 2 + 5, 1)).tofile(self.folder / "damaged")
+        code, said, log = self.run_it("1", "a", FAKE_TURNS=str(self.folder / "damaged"))
+        self.assertEqual(code, 0, said)
+        sent = [int(c[1]) % (2 * EVERY) for c in log if c[0] == "send"]
+        self.assertGreaterEqual(len(sent), 4, said)
+        for at in sent:
+            self.assertTrue(loud[1] < at < 2 * EVERY - 4096, (at, loud))
+
+    def test_its_own_packets_are_not_the_drones(self):
+        """Ours have the same sender. Heard by ourselves they must not count as the drone's, nor upset the count of missing ones."""
+        parts = []
+        for number, start in ((7, b"video"), (1000, b"CR\x14\x01"), (8, b"video")):
+            head = bytearray(24)
+            head[0], head[10:16], head[22:24] = 0x40, DRONE, (number << 4).to_bytes(2, "little")
+            parts += [ht_tx.packet(coding.append_fcs(bytes(head) + start + bytes(40)), use_ldpc=True, stbc=True), np.zeros((2, 400))]
+        x = ht_tx.through_air(np.concatenate(parts, axis=1), PATHS, 25, cfo_hz=20e3)
+        x = loopback.resample(np.concatenate([x, np.zeros(-len(x) % 50)]), 100, 112)
+        x = x * np.exp(-2j * np.pi * 0.5e6 / 22.4e6 * np.arange(len(x))) * 1000 / np.abs(x).max()
+        air = np.random.default_rng(6).normal(0, 8, (11200 * 2010, 2))
+        air[11200 * 100:][:len(x)] += np.stack([x.real, x.imag], 1)
+        air.round().astype(np.int16).tofile(self.folder / "own")
+        code, said, _ = self.run_it("1", FAKE_TURNS=str(self.folder / "own"))
+        self.assertEqual(code, 0, said)
+        self.assertRegex(said, r"good=3 .*drone=2 own=1 missing=0 ")
 
     def test_tries_one_gain_after_the_other(self):
         code, said, log = self.run_it("1:20,30")
@@ -167,6 +207,7 @@ class Both(unittest.TestCase):
         code, said, _ = self.run_it("1", FAKE_TURNS=str(self.folder / "status"))
         self.assertEqual(code, 0, said)
         self.assertIn("the drone heard 3 of ours (-46 and -50 dBm) and 2 of others", said)
+        self.assertRegex(said, r"status 0 at sample \d+: the drone heard 3 of ours")
         self.assertRegex(said, r"the drone heard [36] in all")
 
     def test_sends_nothing_to_silence(self):

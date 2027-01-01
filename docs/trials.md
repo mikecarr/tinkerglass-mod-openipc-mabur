@@ -191,6 +191,15 @@ the decoder in 8 bits with a changing scale, and noise below one step measures a
 seem a signal for the next 0.2 s. With that fixed, the same 200 ms are searched 7% of the time, not 100%, with the same packets found. The run with that, 20 s:
 **3591 packets whole, none damaged, 11 missing**, nothing lost or skipped, 0.24 cores for finding packets and 0.57 for decoding them.
 
+Then, the same day, twice with 30 packets of feedback, 20 s each: all were sent, and the drone's status messages said it heard 10 and 16. What was
+received around each packet of the second run (`out.1`) shows that 14 met a packet of the drone's, which hears nothing while it sends, and that the drone heard
+all of the other 16. `both` had taken packets it could not read for silence; it now waits until all that is nearly as loud is quiet. In the second run 790 of the drone's packets came damaged, also after the last of ours: the radio's path changed within
+the 1.8 ms of a packet, and the receiver measured it only at a packet's beginning. Now it follows the path through packets with STBC, which the drone's are; that
+saves 11 of the 27 damaged ones in `out.1`, and 14 of the other 16 are packets we sent over.
+
+A third run with both changes: **the drone heard 29 of 30, none met another packet**, and 6 of the drone's packets came damaged. Demodulating took 0.54 cores.
+In the first 6 s others used the channel too, the finder fell behind, and about 230 of the drone's packets were missed; in the 14 s after that, 4.
+
 ```
 ./loop.sh both BUILD LOGS 20                              # with the drone on channel 161: only receives
 ./loop.sh both BUILD LOGS 20:24,28,32,36,40                # five gains in turn, 2 dB a step, more is less gain

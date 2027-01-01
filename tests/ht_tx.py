@@ -92,9 +92,12 @@ def _interleave_halves(bits):
     return [(2.0 * _interleave(half, 16) - 1) * 1j for half in (coded[:48], coded[48:])]
 
 
-def through_air(antennas, paths, snr_db, cfo_hz=0.0, seed=0, pad=500):
-    """One receive antenna. `paths` holds each transmit antenna's impulse response."""
+def through_air(antennas, paths, snr_db, cfo_hz=0.0, seed=0, pad=500, later=None):
+    """One receive antenna. `paths` holds each transmit antenna's impulse response, which changes steadily to `later`."""
     signal = sum(np.convolve(a, p) for a, p in zip(antennas, paths))
+    if later:
+        part = np.linspace(0, 1, len(signal))
+        signal = (1 - part) * signal + part * sum(np.convolve(a, p) for a, p in zip(antennas, later))
     power = np.mean(np.abs(signal) ** 2)
     x = np.concatenate([np.zeros(pad), signal, np.zeros(pad)])
     x = x * np.exp(2j * np.pi * cfo_hz / 20e6 * np.arange(len(x)))

@@ -12,7 +12,7 @@ import loopback
 from ht import iqp, receiver
 from tests import ht_tx, test_live
 from tests.test_iqp import write
-from tests.test_ldpc_stbc import PATHS, frame, header_then_packet
+from tests.test_ldpc_stbc import LATER, PATHS, frame, header_then_packet
 from tests.test_receiver import load
 
 NATIVE = Path(__file__).parent.parent / "native"
@@ -71,6 +71,14 @@ class Native(unittest.TestCase):
                             want = receiver.receive(x)
                             self.assertTrue(want[0].fcs_ok)
                             self.assert_same(self.decode(x), want)
+
+    def test_follows_paths_that_change_within_a_packet(self):
+        for mcs in (0, 1):
+            for seed in range(3):
+                with self.subTest(mcs=mcs, seed=seed):
+                    sent = ht_tx.packet(frame(1405, seed), mcs=mcs, use_ldpc=True, stbc=True)
+                    x = ht_tx.through_air(sent, PATHS, 20, 30e3, seed, later=LATER)
+                    self.assertEqual([p[-2:] for p in self.decode(x)], [(True, frame(1405, seed))])
 
     def test_every_packet_of_a_burst(self):
         for gap in (120, 200, 320, 440):
