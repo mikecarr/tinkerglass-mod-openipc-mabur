@@ -1,6 +1,6 @@
 # For the goggles' SD card: OPENIPC/openipc.toml. Whole numbers only. A mistake here means that nothing in this file is used; the log says where it is.
 
-channel = 64    # the drone's
+channel = 64    # the drone's, for the Wi-Fi card only: the goggles' own radio has channel 161 and its lowest power
 power = 10      # the Wi-Fi card's transmit power, 0 to 63 in steps of about 0.5 dB. Never without its antennas
 seconds = 0     # how long the video lasts, up to 120. 0: until BACK, but only from the goggles' menu, else it means 120
 record = true   # the video to OPENIPC/record-0000.mp4 and so on; or false

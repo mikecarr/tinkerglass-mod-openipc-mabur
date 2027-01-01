@@ -9,6 +9,7 @@
 #include <dlfcn.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #include "awake.h"
 #include "bgsupp.h"
@@ -36,6 +37,7 @@ static int usable, hiding;
 static struct { void *view; int image, seen; bg_supp was; } hidden[MOST_VIEWS];
 static int hidden_count;
 static bg_view aircraft_card;
+static struct { void *(*object)(void *, void *), *status, *class; int (*connected)(void *), (*armed)(void *); } aircraft;
 
 /* ---- what the menu calls */
 
@@ -172,6 +174,18 @@ int clean_apply(int on)
     return 1;
 }
 
+/* DJI's own summary for what its menu shows. Without a link the last word counts for 10 s more. */
+int clean_watch_aircraft(void)
+{
+    static time_t until;
+    struct timespec t;
+    void *s = aircraft.armed && root ? aircraft.object(aircraft.status, aircraft.class) : NULL;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (s && aircraft.connected(s) & 0xff)
+        until = aircraft.armed(s) & 0xff ? t.tv_sec + 10 : 0;
+    return t.tv_sec < until;
+}
+
 int clean_init(const tg_host *h)
 {
     const struct { void *to; const char *name; } wanted[] = {
@@ -185,6 +199,13 @@ int clean_init(const tg_host *h)
         {&dji.group, "__vmt_CoreGroup"}, {&dji.image, "__vmt_ViewsImage"},
     };
     host = h;
+    *(void **)&aircraft.object = dlsym(RTLD_DEFAULT, "EwGetAutoObject");
+    aircraft.status = dlsym(RTLD_DEFAULT, "DuOSDgCommonStatus"), aircraft.class = dlsym(RTLD_DEFAULT, "__vmt_DuOSDCommonStatus");
+    *(void **)&aircraft.connected = dlsym(RTLD_DEFAULT, "DuOSDCommonStatus_OnGetIsUavConnectedProp");
+    if (aircraft.object && aircraft.status && aircraft.class && aircraft.connected)
+        *(void **)&aircraft.armed = dlsym(RTLD_DEFAULT, "DuOSDCommonStatus_OnGetIsMotorUpProp");
+    if (!aircraft.armed)
+        TG_LOG(h, TG_WARN, "DJI's menu does not tell whether an aircraft is armed: the video can start all the same");
     for (size_t i = 0; i < sizeof wanted / sizeof *wanted; i++)
         if (!(*(void **)wanted[i].to = dlsym(RTLD_DEFAULT, wanted[i].name))) {
             TG_LOG(h, TG_WARN, "what DJI says about its aircraft stays: no %s", wanted[i].name);

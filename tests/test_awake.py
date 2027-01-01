@@ -17,13 +17,14 @@ class Awake(unittest.TestCase):
         dji = Path(folder.name) / "libdji.so"
         subprocess.run(["cc", "-shared", "-fPIC", "-DDJI", "-o", dji, ROOT / "tests" / "fake_menu.c"], check=True)
         subprocess.run(["cc", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-rdynamic", *(["-g", f"-fsanitize={checker}"] if checker else []), "-I", Path(os.environ["TINKERGLASS"]) / "device" / "sdk",
-                        "-o", cls.program, ROOT / "tests" / "fake_menu.c", ROOT / "mod" / "awake.c", ROOT / "mod" / "record.c", ROOT / "mod" / "clean.c", "-Wl,-rpath," + folder.name, dji, "-lpthread", "-ldl"], check=True)
+                        "-o", cls.program, ROOT / "tests" / "fake_menu.c", ROOT / "mod" / "awake.c", ROOT / "mod" / "record.c", ROOT / "mod" / "clean.c", ROOT / "mod" / "clip.c", "-Wl,-rpath," + folder.name, dji, "-lpthread", "-ldl"], check=True)
 
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         self.folder = Path(d.name)
         self.lock = None
+        (self.folder / "setting").write_text("Both")
 
     def video(self, on):
         if on:
@@ -80,6 +81,40 @@ class Awake(unittest.TestCase):
         p = self.menu(ACTIVE, 0, "without")
         out = self.lines(p)
         self.assertEqual(out, ["W openipc: the screensaver cannot be held off here", "init 0"])
+
+    # ---- DJI's question for its last clip
+
+    def test_the_last_clip_is_asked_for_once_while_the_video_is_on(self):
+        p = self.menu()
+        self.type(p, "g", "g")
+        self.video(True)
+        self.type(p, "g", "g", "h", "g")
+        self.video(False)
+        self.type(p, "g")
+        self.assertEqual([l for l in self.lines(p) if "ask" in l or "answer" in l], ["DJI asked 16", "answer 0 1", "DJI asked 16", "answer 0 2",
+            "DJI asked 16", "answer 0 3", "answer 0 3", "DJI asked 32", "answer 0 4", "answer 0 3", "DJI asked 16", "answer 0 5"])
+
+    # ---- an armed DJI aircraft
+
+    def test_says_while_an_aircraft_is_armed(self):
+        sign = self.folder / "flying"
+        sign.touch() # from before the goggles were switched off
+        p = self.menu()
+        time.sleep(1)
+        self.assertFalse(sign.exists())
+        self.type(p, "u")
+        time.sleep(1.2)
+        self.assertFalse(sign.exists())
+        self.type(p, "a")
+        time.sleep(1.2)
+        self.assertTrue(sign.exists())
+        self.type(p, "n") # the link is lost: it may still be in the air
+        time.sleep(1.2)
+        self.assertTrue(sign.exists())
+        self.type(p, "u") # connected and not armed: landed
+        time.sleep(1.2)
+        self.assertFalse(sign.exists())
+        self.lines(p)
 
     # ---- the Record button
 
@@ -147,9 +182,11 @@ class Awake(unittest.TestCase):
 
     def test_the_setting_leaves_the_button_to_dji(self):
         self.video(True)
-        for setting, want in (("Off", ["DJI's button 0 3"]), ("OpenIPC", ["DJI's button 0 3"]), ("DJI", ["record"]), ("Both", ["record"])):
+        for setting, want in ((None, ["DJI's button 0 3"]), ("Off", ["DJI's button 0 3"]), ("OpenIPC", ["DJI's button 0 3"]), ("DJI", ["record"]), ("Both", ["record"])):
             with self.subTest(setting):
-                (self.folder / "setting").write_text(setting)
+                (self.folder / "setting").unlink(missing_ok=True) # then it is OpenIPC
+                if setting:
+                    (self.folder / "setting").write_text(setting)
                 p = self.menu()
                 time.sleep(0.3)
                 self.type(p, "r")

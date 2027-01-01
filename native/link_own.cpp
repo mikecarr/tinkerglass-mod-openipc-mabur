@@ -62,6 +62,7 @@ class OwnRadio : public maburgs::LinkCard {
         m.mac_seq = (p->psdu[22] | p->psdu[23] << 8) >> 4;
         m.tsfl = p->start / 20;
         m.mcs = p->mcs;
+        drone_ldpc = p->ldpc;
         m.rx_channel = kChannel;
         m.body.assign(p->psdu + header, p->psdu + p->length - 4);
         static_cast<OwnRadio *>(self)->queue_.push(std::move(m));

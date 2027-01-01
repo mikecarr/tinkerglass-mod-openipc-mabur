@@ -40,7 +40,7 @@ static void show(int on)
 static int is_wanted(void)
 {
     char v[20] = "";
-    return host->cfg_get(NULL, "recording", v, sizeof v) < 0 || !strcmp(v, "Both") || !strcmp(v, "DJI");
+    return host->cfg_get(NULL, "recording", v, sizeof v) >= 0 && (!strcmp(v, "Both") || !strcmp(v, "DJI")); /* normally OpenIPC's alone */
 }
 
 static int is_recording(void)

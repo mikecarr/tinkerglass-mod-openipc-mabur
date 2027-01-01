@@ -111,7 +111,7 @@ be. It ends with the run. At 18 Mbit/s a minute takes about 140 MB. `-R`, or `re
 The goggles' **Record button**, and Record in DJI's shortcut bar, work only when started from the menu. They start and stop DJI's own recorder,
 which films what the goggles show, with the OSD, and with DJI's own signs and menus; the file is DJI's usual `DJI_nnnn.MOV`. The OSD says REC meanwhile, unless it is full or
 turned off with `-O`; that will be in the recording as well. It ends with the video at the latest. The recording above goes on beside it, unless turned off
-with `record = false`. The setting **Recording** in the goggles' menu chooses between them: Both (normal), OpenIPC, DJI or Off. `record = false` on the SD card
+with `record = false`. The setting **Recording** in the goggles' menu chooses between them: OpenIPC (normal), DJI, Both or Off. `record = false` on the SD card
 turns the OpenIPC one off whatever the menu says. The way to DJI's recorder is from tinkerglass's Analog mod (`mod/record.c`). Tried once
 on the goggles, from the shortcut bar, beside the OpenIPC recording: 38.3 s between the two presses gave a file of 38.32 s, 1920x1080 at 50 pictures a second,
 76 MB, without errors. The video went on meanwhile (1622 of 1652 shown, longest pause 0.27 s, 51 to 52 degrees, at least 63 MB of memory free). A Record button
@@ -221,7 +221,26 @@ Second run (20 s), after making the preparation of the samples 12 times faster (
 0.09), the rest, mostly mabur's link engine, 0.28. All programs 1.9 to 3.2 of 4. At 60 pictures a second decoding takes about twice as much, so nearly all 4 cores
 would be in use: too tight.
 
-Not tried: more than 20 s, range, an armed drone (60 a second).
+Third run, 74 s, ended with BACK and watched in the goggles: 2175 of 2216 pictures shown, 9 damaged, none after the first 37 s; the drone heard 1293 of 1415 (91%).
+`link_own` used 1.65 cores, all programs mostly 2.5 to 3, 90 MB stayed free, 50 C all the time.
+
+The goggles' menu entry can start this mode since then ("Radio" in its settings, which is "Goggles" unless changed). Tried twice in a temporary installation,
+without a computer: pictures 3 to 4 s after opening it, both runs recorded to the SD card.
+
+| | 17 s | 27 s, DJI's recorder on for 20 s of it |
+|---|---|---|
+| Pictures shown | 453 of 487, 6 damaged | 547 of 691, 15 damaged |
+| Longest pause | 0.1 s | 1.05 s; 0.18 s of the radio's samples were skipped |
+| `link_own` / `dji_media_serve` / all | 1.8 / 0.6 / up to 4.0 cores | 2.05 / 0.6 / 3.5 to 3.9 cores |
+
+So there is no room for DJI's recorder next to the decoder yet. In the first run `dji_media_serve` was as busy without recording: with an SD card in, DJI's
+menu asks it once a second for its last clip. `mod/clip.c` answers that from memory now while the video is on.
+
+Third run from the menu, 2027-01-01, with that, the lines about the link, and only our own recording: 48 s of video, 1388 of 1436 pictures shown, 2 damaged, longest
+pause 0.17 s, no samples lost or skipped; the drone heard 92% of what we sent. `link_own` 1.75, `dji_media_serve` 0.18, all programs 2.8 cores on average and
+at most 3.2 (twice before: up to 4.0); 72 MB free, 50 C. All 1432 recorded pictures can be read.
+
+Not tried: longer runs, range, an armed drone (60 a second).
 
 On a computer, with a drone simulated on the air (`tests/fake_air.cpp`):
 

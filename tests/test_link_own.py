@@ -3,6 +3,7 @@ the drone is simulated on the air (fake_air.cpp): its packets come as samples, a
 import os, re, shutil, subprocess, tempfile, time, unittest
 from pathlib import Path
 
+from tests.test_link import Link
 from tests.test_livevideo import ROOT, LiveVideo, test_video
 
 
@@ -66,6 +67,21 @@ class OwnRadio(LiveVideo):
         calls = self.calls.read_text()
         self.assertIn("tune 5805", calls)
         self.assertLess(calls.index("power"), calls.index("stock"))
+
+    watch_bar = Link.watch_bar
+
+    def test_tells_about_the_link_at_the_bottom_left(self):
+        above, below = self.watch_bar("own", FAKE_LINK="rate=30")
+        self.assertEqual(above[:2], ["\U000F05A9 161", "\U000F066A 0/20 LDPC"])
+        self.assertRegex(above[2], r"^\U000F07AF \d+%$")
+        self.assertRegex(above[-1], r"^\U000F005D \d+% -110$")
+        self.assertRegex(below[2], r"^\U000F0230 (2\d|3[0-3])$")
+        self.assertEqual((len(above), len(below)), (5, 5))
+
+    def test_first_answer_lost(self):
+        got, drone = self.fly(fake="rate=30 lose_ack=1")
+        self.assertIn("lost an answer", drone)
+        self.assertGreater(got["shown"], 60)
 
     def test_short_pauses(self):
         got, drone = self.fly(fake="rate=60")
@@ -153,3 +169,6 @@ for name in dir(LiveVideo):
     if name.startswith("test_") and name not in vars(OwnRadio):
         setattr(OwnRadio, name, None)
 del LiveVideo
+
+
+del Link # its tests are not for here

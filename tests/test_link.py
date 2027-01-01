@@ -2,6 +2,7 @@
 import os, re, shutil, signal, subprocess, tempfile, time, unittest
 from pathlib import Path
 
+from tests.test_osd import read_bar, small_font
 from tests.test_livevideo import ROOT, LiveVideo, test_video
 
 VIDEO = ROOT / "results" / "first-video.h265"
@@ -49,6 +50,33 @@ class Link(LiveVideo):
         self.assertIn("heard 2", drone)
         self.assertGreater(drone.count("heard 1"), 30)
         self.assertFalse(self.radio_log.exists()) # the goggles' own radio stays DJI's
+
+    def watch_bar(self, *args, seconds=6, **env):
+        """What the lines about the link say at the end of a run, as soon as they know everything"""
+        fonts, font, says = self.root / "fonts", small_font(), None
+        if not fonts.exists():
+            shutil.copytree(ROOT / "native" / "fonts", fonts)
+            (fonts / "stats.gfont").write_bytes(font)
+        p = self.begin(*args, "-t", seconds, LIVEVIDEO_FONTS=str(fonts), **env)
+        until = time.time() + 30
+        while p.poll() is None and time.time() < until:
+            new = read_bar(self.root / "display" / "overlay", font)
+            says = new or says
+            time.sleep(.1)
+        p.communicate(timeout=20)
+        return says
+
+    def test_tells_about_the_link_at_the_bottom_left(self):
+        above, below = self.watch_bar("card")
+        self.assertEqual(above[:2], ["\U000F05A9 64", "\U000F066A 0/20"])
+        self.assertIn("\U000F04A2 -50/-50", above)
+        self.assertIn("\U000F147D 40/40", above)
+        self.assertRegex(above[-1], r"^\U000F005D \d+% -110$")
+        self.assertRegex(below[0], r"^\U000F04C5 \d+\.\d$")
+        self.assertEqual(below[1], "\U000F0A24 1080p")
+        self.assertRegex(below[2], r"^\U000F0230 [3-6]\d$")
+        self.assertRegex(below[-1], r"^\U000F033A 0\.0/(0\.0|--)$")
+        self.assertIsNone(self.watch_bar("card", seconds=3, LIVEVIDEO_STATS="0"))
 
     def test_changes_nothing_on_the_drone(self):
         _, drone = self.fly()

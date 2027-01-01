@@ -1,6 +1,7 @@
 #!/bin/bash
 # Packs the goggles' menu entry as a tinkerglass mod: mod/pack.sh BUILD_FOLDER OUTPUT.zip
-#   BUILD_FOLDER: from native/build-goggles.sh BUILD_FOLDER livevideo link
+#   BUILD_FOLDER: from native/build-goggles.sh BUILD_FOLDER livevideo link link_own
+#     Without link in it the mod is small enough for a temporary installation, and cannot use the Wi-Fi card.
 # Needs tinkerglass's sources with its node_modules in $TINKERGLASS, and Node 24 or newer for Linux on x86-64 in $NODE_LINUX. It uses copies of them, in the
 # container of build-goggles.sh, which has no network.
 # The result has mabur's code in it, which has no licence: do not pass it on.
@@ -11,8 +12,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 mkdir -p "$work/mod/assets"
-cp "$here/mod.json" "$here/start.c" "$here/awake.c" "$here/awake.h" "$here/record.c" "$here/clean.c" "$here/bgsupp.h" "$work/mod/"
-for f in livevideo link maburgs.toml osd-icons.dpf osd-text.dpf; do cp "$1/$f" "$work/mod/assets/"; done
+cp "$here/mod.json" "$here/start.c" "$here/awake.c" "$here/awake.h" "$here/record.c" "$here/clean.c" "$here/clip.c" "$here/bgsupp.h" "$work/mod/"
+[ ! -f "$1/link" ] || cp "$1/link" "$work/mod/assets/"
+for f in livevideo link_own fpvos_ap.bin fpvos_l1c_standalone.bin maburgs.toml osd-icons.dpf osd-text.dpf stats.gfont; do cp "$1/$f" "$work/mod/assets/"; done
 cp "$here/../native/LICENSE-AGPL-3.0" "$here/../native/fonts/LICENSE-GPL3.txt" "$work/mod/assets/"
 cp "$NODE_LINUX" "$work/node"
 COPYFILE_DISABLE=1 tar --no-xattrs --exclude ./.git --exclude ./out --exclude ./mods-external -cf - -C "$work" mod node -C "$TINKERGLASS" . |

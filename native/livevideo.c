@@ -121,6 +121,8 @@ static struct {
     pthread_cond_t wake;
     int osd_new, osd_rows, osd_cols, reports, begun, side_stop, side_ended;
     uint16_t cells[MAX_CELLS];
+    char stats[256];           /* two lines about the link, and when they came */
+    double stats_at;
     /* only for that thread, and after it */
     double osd_took, report_took, cores, all, most, cpu, cpu_at;
     int osd;                   /* 0: not open yet, 1: open, -1: does not work */
@@ -317,6 +319,7 @@ static void say_status(void *unused, const stream_status *w)
 static void *work_aside(void *unused)
 {
     static uint16_t cells[MAX_CELLS];
+    char stats[sizeof s.stats] = "";
     const char *sign = getenv("LIVEVIDEO_REC"); /* this file is there while DJI's recorder runs: ../mod/record.c */
     int rec = 0;
     void *programs = NULL;
@@ -333,9 +336,11 @@ static void *work_aside(void *unused)
             pthread_cond_timedwait(&s.wake, &s.mutex, &until);
         int was = rec, can = !s.o.no_osd && s.screen == OPEN && !stopped;
         rec = sign && can && !access(sign, F_OK);
-        if (rec && !s.osd_rows)
+        int told = *stats != 0, fresh = can && *s.stats && stream_now() - s.stats_at < 3; /* better none than old ones */
+        strcpy(stats, fresh ? s.stats : "");
+        if ((rec || fresh) && !s.osd_rows)
             s.osd_rows = 20, s.osd_cols = 53; /* the drone sends no OSD */
-        int rows = s.osd_rows, cols = s.osd_cols, osd = (s.osd_new || rec != was) && !s.side_stop, look = s.reports && s.begun && !programs;
+        int rows = s.osd_rows, cols = s.osd_cols, osd = (s.osd_new || rec != was || fresh != told) && !s.side_stop, look = s.reports && s.begun && !programs;
         if (osd)
             memcpy(cells, s.cells, 2 * rows * cols);
         s.osd_new = 0;
@@ -344,6 +349,8 @@ static void *work_aside(void *unused)
             programs = stream_look_at_programs();
         if (osd && rec)
             osd_rec(rows, cols, cells);
+        if (osd)
+            osd_bar(stats);
         if (osd)
             draw_osd(rows, cols, cells);
         double t = stream_now();
@@ -507,6 +514,15 @@ static int show_link(double *cores)
             on_picture(NULL, &p);
         } else if (h.kind == LINK_OSD && h.bytes == 2u * h.rows * h.cols) {
             on_osd(NULL, h.rows, h.cols, (const uint16_t *)b);
+        } else if (h.kind == LINK_STATS && h.bytes < sizeof s.stats && strcmp(setting("LIVEVIDEO_STATS", "1"), "0")) {
+            char *to = s.stats, *end = s.stats + sizeof s.stats - 8;
+            for (uint32_t i = 0; i < h.bytes && to < end; i++)
+                if (b[i] == LINK_SIZE) /* only we know how large the pictures are */
+                    to += sprintf(to, s.height ? "%dp" : "--", s.height % 10000);
+                else
+                    *to++ = b[i];
+            *to = 0, s.stats_at = stream_now(), s.osd_new |= s.screen == OPEN && !s.o.no_osd;
+            pthread_cond_signal(&s.wake);
         }
         int waiting = !s.gate.open && s.screen != OPENING && !s.o.no_screen;
         pthread_mutex_unlock(&s.mutex);
@@ -609,6 +625,22 @@ static int lock_openofdm(int needed)
         usleep(5000);
     }
     return 0;
+}
+
+/* Another mod that uses the radio, by the lock it holds */
+static const char *other_mod(void)
+{
+    static const struct { const char *name, *lock; } mods[] = {{"fpvOS", "fpvos/view.lock"}, {"Raven", "twotoz_analog/view.lock"}, {"Raven", "/data/raven/run/session.lock"}};
+    for (size_t i = 0; i < sizeof mods / sizeof *mods; i++) {
+        char path[300];
+        snprintf(path, sizeof path, "%s%s%s", *mods[i].lock == '/' ? "" : setting("TG_RUN_ROOT", "/data/tinkerglass/run"), *mods[i].lock == '/' ? "" : "/", mods[i].lock);
+        int fd = open(path, O_RDONLY | O_CLOEXEC), held = fd >= 0 && flock(fd, LOCK_SH | LOCK_NB);
+        if (fd >= 0)
+            close(fd);
+        if (held)
+            return mods[i].name;
+    }
+    return NULL;
 }
 
 /* The Analog mod uses the radio, or could not restore it since the goggles were switched on: see OpenOFDM's src/analog.h. */
@@ -768,8 +800,11 @@ int main(int argc, char **argv)
         return 1;
     if ((live || own) && analog_has_radio())
         return fprintf(stderr, "the Analog mod has the radio: close it, or switch the goggles off and on\n"), 1;
-    if (card)
-        wait_for_sd(s.o.wait), read_sd(&s.o);
+    const char *other = own ? other_mod() : NULL;
+    if (other)
+        return fprintf(stderr, "%s has the radio: close it first\n", other), 1;
+    if (card) /* with our own radio a computer may well stay connected, and keep the SD card */
+        wait_for_sd(own && s.o.wait > SD_PATIENCE ? SD_PATIENCE : s.o.wait), read_sd(&s.o);
     fflush(stdout);
     char folder[512], time[16], radio[600], link[600], wait[16], mhz[16], gain[16], *slash;
     if (!realpath(argv[0], folder) || !(slash = strrchr(folder, '/')))

@@ -1,4 +1,4 @@
-/* osdtest FONTS: draws the OSDs (with $REC: and REC) from stdin (rows, cols, then rows * cols characters of 16 bits), tells the card's number after each */
+/* osdtest FONTS: draws the OSDs (with $REC: and REC; with $BAR: and that about the link; each | there is a new screen's) from stdin (rows, cols, then rows * cols characters of 16 bits), tells the card's number after each */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +19,15 @@ int main(int argc, char **argv)
             return 1;
         if (getenv("REC"))
             osd_rec(size[0], size[1], cells);
+        if (getenv("BAR")) { /* \t and \n as they are */
+            static char *rest;
+            rest = rest ? rest : getenv("BAR");
+            char *end = strchr(rest, '|');
+            char text[256];
+            snprintf(text, sizeof text, "%.*s", end ? (int)(end - rest) : 255, rest);
+            rest = end ? end + 1 : rest;
+            osd_bar(text);
+        }
         int r = osd_show(size[0], size[1], cells);
         free(cells);
         tg_popup_hdr h = {0};

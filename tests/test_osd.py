@@ -1,6 +1,7 @@
 """native/osd.c: the OSD's characters to the card that tinkerglass shows. The font is read here a second time, independently."""
 import fcntl
 import os
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -8,6 +9,8 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+
+from native.stats_font import one_size
 
 ROOT = Path(__file__).parent.parent
 FONTS = ROOT / "native" / "fonts"
@@ -55,6 +58,35 @@ def glyph(name, code):
     p = pixels[n // 16 * h:(n // 16 + 1) * h, n % 16 * w:(n % 16 + 1) * w].astype(int)
     p = np.concatenate([(p[..., 2::-1] * p[..., 3:] + 127) // 255, p[..., 3:]], axis=2)
     return p.astype(np.uint8)
+
+
+def small_font(size=32):
+    """mabur's display font in one size, as it is built for the goggles"""
+    return one_size((Path(os.environ["MABUR_GROUND"]) / "gs/player/bundle/gs_osd.gfont").read_bytes(), size)
+
+
+def read_bar(file, font):
+    """Reads the two lines about the link from the card's file, letter by letter: [[part, ...], [part, ...]], or None. Independent of osd.c."""
+    raw = file.read_bytes() if file.exists() else b""
+    head = struct.unpack_from("<2I8i", raw) if len(raw) > 40 else None
+    if not head or len(raw) != 40 + 4 * head[4] * head[5]:
+        return None
+    white = np.frombuffer(raw, np.uint8, offset=40).reshape(head[5], head[4], 4)[..., 0] > 250
+    _, w, h, advance, _, count, _, at = struct.unpack_from("<7IQ", font, 32)
+    codes = struct.unpack_from(f"<{count}I", font, at)
+    masks = np.frombuffer(font, np.uint8, offset=at + 4 * count)[:count * w * h * 2].reshape(count, h, w, 2)[..., 0] > 250
+    shapes = {m[4:-4, 4:4 + advance].tobytes(): chr(c) for c, m in reversed(list(zip(codes, masks)))} # of two alike the plainer one
+    for top in range(head[5] // 2, head[5] - 2 * h + 9, 2):
+        lines = []
+        for line in range(2):
+            y, text = top + line * (h - 8), ""
+            for x in range(4, head[4] - advance, advance):
+                box = white[y:y + h, x:x + advance]
+                text += shapes.get(box[4:-4].tobytes(), "?")
+            lines.append([part for part in text.strip().split("  ") if part.strip()])
+        if all(lines) and not any("?" in part for line in lines for part in line):
+            return [[part.strip() for part in line] for line in lines]
+    return None
 
 
 class Osd(unittest.TestCase):
@@ -126,6 +158,63 @@ class Osd(unittest.TestCase):
         _, card = self.run_osd((18, 50, {(1, 1): 0x341, (2, 2): 0xFF}))
         self.assertTrue(np.array_equal(card[54:108, 36:72], glyph("MxDisplayPortBFHDFont", 65)))
         self.assertFalse(card[108:].any())
+
+    def bar(self, *screens, text, **env):
+        """The card after the screens, and what its two lines say"""
+        fonts = self.root / "fonts"
+        if not fonts.exists():
+            shutil.copytree(FONTS, fonts)
+            (fonts / "stats.gfont").write_bytes(small_font())
+        lines, card = self.run_osd(*screens, fonts=fonts, BAR=text, **env)
+        self.assertEqual((self.code, self.err), (0, ""))
+        if card is None:
+            return lines, None, None
+        kept = self.root / "kept"
+        kept.write_bytes(struct.pack("<2I8i", 0, 0, 0, 0, card.shape[1], card.shape[0], 0, 0, 0, 0) + card.tobytes())
+        return lines, card, read_bar(kept, small_font())
+
+    TEXT, SAYS = "\U000F05A9 161\t\U000F066A 0/20\n\U000F04C5 1.0\t\U000F0A24 1080p", [["\U000F05A9 161", "\U000F066A 0/20"], ["\U000F04C5 1.0", "\U000F0A24 1080p"]]
+
+    @unittest.skipUnless(os.environ.get("MABUR_GROUND"), "needs mabur's display font")
+    def test_bar_at_the_bottom_left(self):
+        _, card, says = self.bar((18, 50, {}), text=self.TEXT)
+        self.assertEqual(says, self.SAYS)
+        self.assertFalse(card[:16 * 54].any())
+        self.assertFalse(card[:, 600:].any())
+        self.assertTrue((card[..., :3].max(axis=2) <= card[..., 3]).all()) # premultiplied
+
+    @unittest.skipUnless(os.environ.get("MABUR_GROUND"), "needs mabur's display font")
+    def test_bar_goes_above_what_the_drone_shows_and_leaves_nothing_behind(self):
+        cells = {(17, 3): 65, (0, 0): 66}
+        lines, card, says = self.bar((18, 50, {}), (18, 50, cells), text=self.TEXT)
+        self.assertEqual(says, self.SAYS)
+        self.assertFalse(card[:15 * 54, 36:].any())
+        self.assertTrue(np.array_equal(card[17 * 54:, 3 * 36:4 * 36], glyph("MxDisplayPortBFHDFont", 65)))
+        self.assertFalse(card[17 * 54:, 4 * 36:].any())
+        full = {(r, c): 65 for r in range(18) for c in range(50)}
+        _, card, _ = self.bar((18, 50, {}), (18, 50, full), text=self.TEXT)
+        _, without = self.run_osd((18, 50, full))
+        self.assertTrue(np.array_equal(card, without))
+
+    @unittest.skipUnless(os.environ.get("MABUR_GROUND"), "needs mabur's display font")
+    def test_bar_changes_and_goes(self):
+        lines, card, says = self.bar((18, 50, {}), (18, 50, {}), (18, 50, {}), text=self.TEXT + "|" + self.TEXT + "|" + self.TEXT.replace("161", "64"))
+        self.assertRegex(lines[1], "seq=2 ") # nothing new, so nothing is drawn
+        self.assertRegex(lines[2], "seq=4 ")
+        self.assertEqual(says[0][0], "\U000F05A9 64")
+        _, card, _ = self.bar((18, 50, {(2, 2): 65}), (18, 50, {(2, 2): 65}), text=self.TEXT + "|")
+        self.assertFalse(card[4 * 54:].any())
+
+    @unittest.skipUnless(os.environ.get("MABUR_GROUND"), "needs mabur's display font")
+    def test_bar_on_small_screens(self):
+        for rows, cols in ((16, 30), (3, 3), (1, 1), (22, 60)):
+            with self.subTest((rows, cols)):
+                self.bar((rows, cols, {}), (rows, cols, {}), text=self.TEXT + "\t" * 20 + "x" * 60)
+
+    def test_without_the_font_there_is_no_bar(self):
+        _, card = self.run_osd((18, 50, {(2, 2): 65}), BAR="x\ny")
+        self.assertIn("no usable", self.err)
+        self.assertFalse(card[4 * 54:].any())
 
     def test_a_larger_screen_is_made_to_fit(self):
         lines, card = self.run_osd((18, 50, {(0, 0): 65}), (22, 60, {(21, 59): 65}))

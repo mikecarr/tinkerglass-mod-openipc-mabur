@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
- * What the goggles' menu starts: waits for the USB Wi-Fi card, runs `livevideo card` (../native), and says in words what it is waiting for or
- * why it ended. BACK leaves at any time.
+ * What the goggles' menu starts: runs `livevideo own` (../native), which uses the goggles' own radio, or waits for the USB Wi-Fi card and runs
+ * `livevideo card`, as the setting "Radio" says; and says in words what it is waiting for or why it ended. BACK leaves at any time.
  *
  * livevideo and its files are in the mod's folder `assets`. They run from a folder in memory, as they do with card.sh. When the first picture
  * comes, livevideo asks for the screen ($LIVEVIDEO_SCREEN) and our message goes away. */
@@ -34,6 +34,7 @@ static tg_ui *ui;
 static char work[PATH_MAX], assets[PATH_MAX];
 static FILE *log_file;
 static char said[2 * TEXT]; /* the message on the screen */
+static int own;             /* the goggles' own radio, not the card */
 
 static const char *setting(const char *name, const char *normal)
 {
@@ -114,7 +115,7 @@ static int copy(const char *from, const char *to, mode_t mode)
 /* Our own files only. A folder with others in it stays. */
 static void remove_work(void)
 {
-    static const char *const ours[] = {"livevideo", "link", "maburgs.toml", "osd-*.dpf", "devourer-usb-*.lock", "log"};
+    static const char *const ours[] = {"livevideo", "link", "link_own", "fpvos_*.bin", "maburgs.toml", "osd-*.dpf", "stats.gfont", "devourer-usb-*.lock", "log"};
     char path[PATH_MAX + 32];
     for (size_t i = 0; i < sizeof ours / sizeof *ours; i++) {
         glob_t g;
@@ -128,12 +129,15 @@ static void remove_work(void)
     rmdir(work);
 }
 
+/* Only what this run needs: it is in memory. */
 static int fill_work(void)
 {
+    static const char *const with_card[] = {"livevideo", "link", NULL}, *const with_own[] = {"livevideo", "link_own", "fpvos_ap.bin", "fpvos_l1c_standalone.bin", NULL};
+    const char *const *needed = own ? with_own : with_card;
     char pattern[PATH_MAX + 8], to[PATH_MAX + 300];
     glob_t g;
     struct stat s;
-    int r = 0, programs = 0;
+    int r = 0, found = 0, all = own ? 4 : 2;
     remove_work(); /* from a run that could not do it itself */
     /* It must be ours alone: what is in it runs with all rights. */
     if (mkdir(work, 0700) && (errno != EEXIST || lstat(work, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid() || chmod(work, 0700)))
@@ -143,14 +147,16 @@ static int fill_work(void)
         return -1;
     for (size_t i = 0; i < g.gl_pathc && !r; i++) {
         const char *name = strrchr(g.gl_pathv[i], '/') + 1;
-        int program = !strcmp(name, "livevideo") || !strcmp(name, "link");
+        int n = 0, program = !strncmp(name, "li", 2);
+        while (needed[n] && strcmp(name, needed[n]))
+            n++;
         snprintf(to, sizeof to, "%s/%s", work, name);
-        programs += program;
-        if (program || !strcmp(name, "maburgs.toml") || !strncmp(name, "osd-", 4))
+        found += needed[n] != NULL;
+        if (needed[n] || !strcmp(name, "maburgs.toml") || !strncmp(name, "osd-", 4) || !strcmp(name, "stats.gfont"))
             r = copy(g.gl_pathv[i], to, program ? 0700 : 0600);
     }
     globfree(&g);
-    return r || programs != 2 ? -1 : 0;
+    return r || found != all ? -1 : 0;
 }
 
 /* The log to the SD card, if it is there; the one before is kept. */
@@ -195,10 +201,13 @@ static int card_is_in(void)
 /* ---- livevideo ---- */
 
 /* What a line of the log means for the user */
+#define LOOKING "Looking for the drone", "Is it switched on, and on the same channel?"
+#define OTHER_MOD "Another mod has the radio", "Close it, or switch the goggles off and on."
 static const struct { const char *in, *text, *more; int ends; } meaning[] = {
     {"waiting for the SD card", "Waiting for the SD card", "The computer had it.", 0},
-    {"link: the card is ready", "Looking for the drone", "Is it switched on, and on the same channel?", 0},
-    {" s: searching;", "Looking for the drone", "Is it switched on, and on the same channel?", 0},
+    {"link: the card is ready", LOOKING, 0},
+    {"link: the radio is ready", LOOKING, 0},
+    {" s: searching;", LOOKING, 0},
     {" s: linked;", "The drone answers", "The video comes now.", 0},
     {"WRONG KEY", "The drone has another pairing key", "Put its mabur.key on the SD card, in OPENIPC.", 0},
     {"OTHER VERSION", "The drone's mabur has another version", "Both ends need the same.", 0},
@@ -209,8 +218,31 @@ static const struct { const char *in, *text, *more; int ends; } meaning[] = {
     {"too hot", "The goggles got too hot", "Let them cool down first.", 1},
     {"no temperature", "The goggles' temperature cannot be read", "So it stopped after a short time.", 1},
     {"MB of memory are free", "Not enough memory is free", "Switch the goggles off and on.", 1},
+    {"OpenOFDM is running", OTHER_MOD, 1},
+    {"has the radio:", OTHER_MOD, 1},
+    {"supervisor: the radio program ended", "The radio stopped", "Open it again. If that does not help: switch the goggles off and on.", 2},
     {"another program has the screen", "Another program has the screen", "Close it first.", 1},
 };
+
+/* It knows one channel only. */
+static const char *about(const char *more)
+{
+    return own && !strcmp(more, "Is it switched on, and on the same channel?") ? "Is it switched on, and on channel 161?" : more;
+}
+
+/* The setting "Radio" in the goggles' menu */
+static int own_radio(void)
+{
+    char v[TGC_CFG_VALUE];
+    return tgc_cfg_get("openipc", "radio", v, sizeof v) < 0 || strcmp(v, "Wi-Fi card");
+}
+
+/* The setting "Link data": what livevideo writes at the bottom left */
+static int link_data(void)
+{
+    char v[TGC_CFG_VALUE];
+    return tgc_cfg_get("openipc", "link_data", v, sizeof v) < 0 || strcmp(v, "Off");
+}
 
 /* The setting "Recording" in the goggles' menu: ours, DJI's with the Record button (record.c), both or none */
 static int records(void)
@@ -230,7 +262,7 @@ static pid_t begin(int *output, int *asks, int *answer)
         fcntl(ours[i], F_SETFD, FD_CLOEXEC), fcntl(ours[i], F_SETFL, O_NONBLOCK);
     snprintf(program, sizeof program, "%s/livevideo", work);
     snprintf(ends, sizeof ends, "%d,%d", ask[1], reply[0]);
-    int recording = records();
+    int recording = records(), stats = link_data();
     pid_t pid = fork();
     if (!pid) {
         signal(SIGTERM, SIG_DFL), signal(SIGINT, SIG_DFL), signal(SIGHUP, SIG_DFL);
@@ -241,11 +273,12 @@ static pid_t begin(int *output, int *asks, int *answer)
         dup2(null, 0), dup2(out[1], 1), dup2(out[1], 2);
         close(null), close(out[1]);
         setenv("LIVEVIDEO_SCREEN", ends, 1);
+        setenv("LIVEVIDEO_STATS", stats ? "1" : "0", 1);
         char sign[PATH_MAX]; /* record.c's, while DJI's recorder runs */
         snprintf(sign, sizeof sign, "%s/recording", setting("TG_RUN_DIR", "/data/tinkerglass/run/openipc"));
         setenv("LIVEVIDEO_REC", sign, 1);
         if (!chdir(work))
-            execl(program, program, "card", recording ? NULL : "-R", (char *)NULL);
+            execl(program, program, own ? "own" : "card", recording ? NULL : "-R", (char *)NULL);
         perror(program);
         _exit(127);
     }
@@ -257,7 +290,7 @@ static pid_t begin(int *output, int *asks, int *answer)
 static void run(void)
 {
     static char line[LINE];
-    int output, asks, answer, status = 0, shown = 0, left = 0, back = 0, end = -1;
+    int output, asks, answer, status = 0, shown = 0, left = 0, back = 0, end = -1, lost = 0, patience = own ? 180 : 20; /* DJI's radio can need it all: supervise.c */
     size_t length = 0;
     const char *text = "Starting", *more = "";
     double left_at = 0;
@@ -291,12 +324,13 @@ static void run(void)
             if (logged < LOG_MOST || !strstr(line, " s: ")) /* then without what comes every second */
                 logged += fprintf(log_file, "%s\n", line);
             back |= !strcmp(line, "BACK was pressed");
+            lost |= !strncmp(line, "RADIO NOT RESTORED", 18);
             for (size_t m = 0; m < sizeof meaning / sizeof *meaning; m++)
                 if (strstr(line, meaning[m].in)) {
-                    if (meaning[m].ends) /* said at the end, if that is no good one */
-                        end = m;
+                    if (meaning[m].ends) /* said at the end, if that is no good one; 2: only if nothing says why */
+                        end = meaning[m].ends == 2 && end >= 0 ? end : (int)m;
                     else
-                        text = meaning[m].text, more = meaning[m].more;
+                        text = meaning[m].text, more = about(meaning[m].more);
                     break;
                 }
         }
@@ -305,9 +339,9 @@ static void run(void)
             left = 1, left_at = now();
             kill(pid, SIGTERM); /* it gives everything back, and ends */
             if (!shown)
-                say("Stopping", "", "");
-        } else if (left && now() - left_at > 20) {
-            kill(pid, SIGKILL), left_at = now();
+                say("Stopping", own ? "DJI's radio comes back." : "", "");
+        } else if (left && now() - left_at > patience) {
+            kill(pid, SIGKILL), left_at = now(), lost = own;
         } else if (left) {
             usleep(20000);
         }
@@ -319,12 +353,14 @@ static void run(void)
     char how[TEXT];
     snprintf(how, sizeof how, "livevideo ended with %d%s", WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status), left ? ", as the user wanted" : "");
     note(how);
-    if (left || (well && back))
+    if (!lost && (left || (well && back)))
         return;
-    if (well && shown)
+    if (lost)
+        say("DJI's radio did not come back", "Switch the goggles off and on.", "BACK  close");
+    else if (well && shown)
         say("The time is up", "Open it again to go on. seconds in openipc.toml sets the time.", "BACK  close");
     else if (well)
-        say("No picture came from the drone", "Is it switched on, and on the same channel?", "BACK  close");
+        say("No picture came from the drone", about("Is it switched on, and on the same channel?"), "BACK  close");
     else if (end >= 0)
         say(meaning[end].text, meaning[end].more, "BACK  close");
     else
@@ -361,6 +397,7 @@ int main(int argc, char **argv)
     if (lock < 0 || taken)
         return fprintf(stderr, "openipc: %s: %s\n", path, strerror(errno)), 1; /* most likely pressed twice */
     find_assets(argv[0]);
+    own = own_radio();
     if (fill_work()) {
         say("It cannot be prepared", "Install it again, or switch the goggles off and on.", "BACK  close");
         leaves(15000);
@@ -368,7 +405,14 @@ int main(int argc, char **argv)
         snprintf(path, sizeof path, "%s/log", work);
         log_file = fopen(path, "we");
         int go = log_file != NULL;
-        while (go && !card_is_in()) {
+        snprintf(path, sizeof path, "%s/flying", setting("TG_RUN_DIR", "/data/tinkerglass/run/openipc")); /* clean.c's */
+        if (go && own && !access(path, F_OK)) {
+            say("A DJI aircraft is armed", "It needs the goggles' radio.", "BACK  close");
+            while (!leaves(200))
+                ;
+            go = 0;
+        }
+        while (go && !own && !card_is_in()) {
             say("Plug in the Wi-Fi card (RTL8812AU)", "With both antennas on it, always.", "BACK  close");
             go = !leaves(200);
         }

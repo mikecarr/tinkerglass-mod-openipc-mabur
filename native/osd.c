@@ -29,7 +29,12 @@ static struct {
     uint16_t drawn[MOST_CELLS];
     tg_popup_hdr *card;
     size_t bytes;
+    char text[256], text_drawn[256];
+    int at, wide, high; /* the two lines: first row, size in pixels; 0: not there */
 } o = {.lock = -1};
+
+enum { PAD = 4, MOST_PARTS = 10, GAP = 2 /* letters between two parts */ };
+static struct { int w, h, advance, count; const unsigned char *codes, *masks; } letters; /* PAD on each side is for the shadow */
 
 static int fail(const char *what)
 {
@@ -53,6 +58,29 @@ static int load(sheet *to, dpack *text, dpack *icons, const char *name)
     }
     free(i), free(t);
     return all ? 0 : -1;
+}
+
+/* mabur's display font, see stats_font.py */
+static void load_letters(const char *path)
+{
+    static unsigned char *all;
+    uint32_t v[17];
+    long size = 0;
+    FILE *f = fopen(path, "rb");
+    if (f && !fseek(f, 0, SEEK_END) && (size = ftell(f)) > (long)sizeof v && !all && (all = malloc(size))) {
+        rewind(f);
+        if (fread(all, 1, size, f) == (size_t)size) {
+            memcpy(v, all, sizeof v);
+            const uint32_t *d = v + 8; /* px, w, h, advance, baseline, count, 0, where (64 bits) */
+            if (v[0] == 0x544E4647 && v[1] == 1 && d[1] <= 100 && d[2] <= 200 && d[3] > 0 && d[3] + 2 * PAD <= d[1] && d[2] > 2 * PAD && d[5] <= 1000 && !d[8] &&
+                d[7] <= size && d[5] * (4 + 2l * d[1] * d[2]) <= size - (long)d[7])
+                letters.w = d[1], letters.h = d[2], letters.advance = d[3], letters.count = d[5], letters.codes = all + d[7], letters.masks = letters.codes + 4 * d[5];
+        }
+    }
+    if (f)
+        fclose(f);
+    if (!letters.count)
+        fprintf(stderr, "osd: no usable %s, so nothing about the link\n", path);
 }
 
 static int take_lock(void)
@@ -81,6 +109,8 @@ int osd_open(const char *fonts)
     dpack *text = pack_load(path[0], NULL), *icons = pack_load(path[1], NULL);
     if (!text || !icons || load(&o.sheets[0], text, icons, "MxDisplayPortBFAutoFont") || load(&o.sheets[1], text, icons, "MxDisplayPortBFHDFont"))
         return fprintf(stderr, "osd: no usable font in %s\n", fonts), -1;
+    snprintf(path[0], sizeof path[0], "%s/stats.gfont", fonts);
+    load_letters(path[0]);
     if ((o.lock = take_lock()) < 0)
         return fail("another mod draws above the video");
     unlink(o.path);
@@ -118,6 +148,7 @@ static int new_card(int rows, int cols)
     o.card = card, o.bytes = bytes, o.font = f;
     o.rows = rows, o.cols = cols, o.w = w, o.h = h;
     memset(o.drawn, 0, sizeof o.drawn);
+    o.high = 0;
     return 0;
 }
 
@@ -147,50 +178,150 @@ static void draw(int row, int col, int code)
     }
 }
 
+static int is_free(const uint16_t *cells, int count)
+{
+    for (int i = 0; i < count; i++)
+        if ((cells[i] & 255) != 0 && (cells[i] & 255) != ' ')
+            return 0;
+    return 1;
+}
+
+void osd_bar(const char *text)
+{
+    snprintf(o.text, sizeof o.text, "%s", text);
+}
+
+static uint32_t next_code(const char **text)
+{
+    const unsigned char *p = (const unsigned char *)*text;
+    int more = *p >= 0xf0 ? 3 : *p >= 0xe0 ? 2 : *p >= 0xc0 ? 1 : 0;
+    uint32_t c = more ? *p & (0x3f >> more) : *p;
+    for (p++; more && (*p & 0xc0) == 0x80; more--)
+        c = c << 6 | (*p++ & 0x3f);
+    *text = (const char *)p;
+    return c;
+}
+
+static void draw_letter(uint32_t code, int x, int y) /* white, with a dark shadow; the next one's shadow may lie over it */
+{
+    int i = 0;
+    uint32_t c = 0;
+    while (i < letters.count && (memcpy(&c, letters.codes + 4 * i, 4), c != code))
+        i++;
+    if (i == letters.count)
+        return;
+    const unsigned char *from = letters.masks + 2l * i * letters.w * letters.h;
+    for (int v = 0; v < letters.h; v++)
+        for (int u = 0; u < letters.w; u++, from += 2) {
+            uint32_t *to = tg_popup_pixels(o.card) + (size_t)(y + v) * o.card->w + x + u;
+            uint32_t light = from[0], a = light + (255 - light) * from[1] / 255, was = *to >> 24, lit = *to & 255;
+            a += was * (255 - a) / 255, light += lit * (255 - light) / 255;
+            a = a < light ? light : a;
+            *to = a << 24 | light * 0x10101;
+        }
+}
+
+/* Goes through the two lines; with `top` it draws them there. Returns their width. */
+static int bar(const char *text, int top)
+{
+    static int widest[MOST_PARTS]; /* in letters, so far: else all of it would move with every new digit */
+    int width = 0;
+    for (int again = 0; again < 2; again++) { /* first only the widths */
+        const char *p = text;
+        for (int line = 0; line < 2 && *p; line++) {
+            int x = 0, n = 0;
+            for (int part = 0; *p && *p != '\n'; part += *p == '\t', p += *p == '\t', n = 0) {
+                while (*p && *p != '\t' && *p != '\n') {
+                    uint32_t c = next_code(&p);
+                    int left = (x + n++) * letters.advance;
+                    if (again && top >= 0 && left + letters.w <= o.card->w)
+                        draw_letter(c, left, top + line * (letters.h - 2 * PAD));
+                }
+                if (part < MOST_PARTS) {
+                    widest[part] = n > widest[part] ? n : widest[part];
+                    width = x + n > width ? x + n : width;
+                    x += widest[part] + GAP;
+                }
+            }
+            p += *p == '\n';
+        }
+    }
+    width = width * letters.advance + 2 * PAD;
+    return width > o.card->w ? o.card->w : width;
+}
+
+/* The lowest rows in the lower half where nothing else is, or -1. It stays where it is, if it can. */
+static int place(int rows, int cols, const uint16_t *cells, int wide, int high)
+{
+    int need = (high + o.h - 1) / o.h, across = (wide + o.w - 1) / o.w, ok = 0;
+    for (int r = o.high ? o.at : rows - need, first = 1; r >= rows / 2; r = first && o.high ? rows - need : r - 1, first = 0) {
+        ok = r + need <= rows;
+        for (int i = r; ok && i < r + need; i++)
+            ok = is_free(cells + i * cols, across < cols ? across : cols);
+        if (ok)
+            return r;
+    }
+    return -1;
+}
+
+static struct { int x0, y0, x1, y1; } dirty;
+static void changed(int x0, int y0, int x1, int y1)
+{
+    if (!dirty.x1) {
+        __atomic_store_n(&o.card->seq, o.card->seq + 1, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        dirty.x0 = x0, dirty.y0 = y0;
+    }
+    dirty.x0 = x0 < dirty.x0 ? x0 : dirty.x0, dirty.x1 = x1 > dirty.x1 ? x1 : dirty.x1;
+    dirty.y0 = y0 < dirty.y0 ? y0 : dirty.y0, dirty.y1 = y1 > dirty.y1 ? y1 : dirty.y1;
+}
+
 int osd_show(int rows, int cols, const uint16_t *cells)
 {
     if ((!o.card || rows != o.rows || cols != o.cols) && new_card(rows, cols))
         return -1;
-    int x0 = cols, y0 = rows, x1 = 0, y1 = 0;
-    uint32_t seq = o.card->seq;
+    memset(&dirty, 0, sizeof dirty);
+    const char *text = letters.count ? o.text : "";
+    int high = *text ? 2 * letters.h - 2 * PAD : 0, wide = high ? bar(text, -1) : 0, at = high ? place(rows, cols, cells, wide, high) : -1;
+    high = at < 0 ? 0 : high;
+    int renew = high != o.high || (high && (at != o.at || wide != o.wide || strcmp(text, o.text_drawn)));
+    if (renew && o.high) {
+        changed(0, o.at * o.h, o.wide, o.at * o.h + o.high);
+        for (int y = 0; y < o.high; y++)
+            memset(tg_popup_pixels(o.card) + (size_t)(o.at * o.h + y) * o.card->w, 0, 4l * o.wide);
+    }
     for (int i = 0; i < rows * cols; i++) {
         int code = cells[i] & 255, r = i / cols, c = i % cols; /* the rest is the font page: Betaflight has colours there */
         if (code == ' ' || code >= o.font->codes)
             code = 0;
         if (code == o.drawn[i])
             continue;
-        if (!x1) {
-            __atomic_store_n(&o.card->seq, seq + 1, __ATOMIC_RELAXED);
-            __atomic_thread_fence(__ATOMIC_RELEASE);
-        }
+        changed(c * o.w, r * o.h, (c + 1) * o.w, (r + 1) * o.h);
         draw(r, c, code);
         o.drawn[i] = code;
-        x0 = c < x0 ? c : x0, x1 = c >= x1 ? c + 1 : x1;
-        y0 = r < y0 ? r : y0, y1 = r + 1;
     }
-    if (x1) {
-        o.card->dx0 = x0 * o.w, o.card->dx1 = x1 * o.w, o.card->dy0 = y0 * o.h, o.card->dy1 = y1 * o.h;
-        __atomic_store_n(&o.card->seq, seq + 2 ? seq + 2 : 2, __ATOMIC_RELEASE);
+    if (renew && high) {
+        changed(0, at * o.h, wide, at * o.h + high);
+        bar(text, at * o.h);
+        strcpy(o.text_drawn, text);
+    }
+    o.at = at, o.wide = wide, o.high = high;
+    if (dirty.x1) {
+        uint32_t seq = o.card->seq + 1;
+        o.card->dx0 = dirty.x0, o.card->dx1 = dirty.x1, o.card->dy0 = dirty.y0, o.card->dy1 = dirty.y1;
+        __atomic_store_n(&o.card->seq, seq ? seq : 2, __ATOMIC_RELEASE);
     }
     return 0;
-}
-
-static int is_free(const uint16_t *cells)
-{
-    for (int i = 0; i < 5; i++) /* " REC " */
-        if ((cells[i] & 255) != 0 && (cells[i] & 255) != ' ')
-            return 0;
-    return 1;
 }
 
 void osd_rec(int rows, int cols, uint16_t *cells)
 {
     static int row, col, of_rows, of_cols; /* it stays where it was, if it can */
-    if (rows != of_rows || cols != of_cols || !is_free(cells + row * cols + col)) {
+    if (rows != of_rows || cols != of_cols || !is_free(cells + row * cols + col, 5 /* " REC " */)) {
         of_rows = of_cols = 0;
         for (int r = 0; r < rows && !of_rows; r++)
             for (int c = cols - 5; c >= 0 && !of_rows; c--)
-                if (is_free(cells + r * cols + c))
+                if (is_free(cells + r * cols + c, 5))
                     row = r, col = c, of_rows = rows, of_cols = cols;
     }
     for (int i = 0; i < 3 && of_rows; i++)

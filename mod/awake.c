@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
- * Runs inside DJI's menu program, as a tinkerglass module, with record.c and clean.c: no screensaver while the video is on. The video lies under DJI's menu, so the
+ * Runs inside DJI's menu program, as a tinkerglass module, with record.c and clean.c: no screensaver while the video is on, and a file "flying" while a DJI aircraft is armed. The video lies under DJI's menu, so the
  * screensaver would cover it. How to hold it off is from OpenOFDM's src/stock_ui.c (https://github.com/OpenOFDM/openofdm, see NOTICE). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -19,7 +19,7 @@ enum { ACTIVE = 0, SCREENSAVER = 1, BUSY = 3, AWAY = 4 }; /* DJI's states */
 
 static const tg_host *host;
 static const tg_display_api *display;
-static char lock[300];
+static char lock[300], flying[300]; /* the second is there while a DJI aircraft is armed: start.c then leaves the radio alone */
 static volatile int wanted, held, waiting;
 static int can_hold;
 static struct {
@@ -58,9 +58,19 @@ static void hold_awake(int on)
 static void apply(void *unused)
 {
     (void)unused;
-    int on = wanted;
-    hold_awake(on);
-    held = !clean_apply(on) || on; /* if it could not put everything back, again */
+    static int told;
+    int on = wanted, armed = clean_watch_aircraft();
+    if (armed != told) {
+        int fd = armed ? open(flying, O_WRONLY | O_CREAT | O_CLOEXEC, 0644) : unlink(flying);
+        if (fd >= 0)
+            told = armed;
+        if (armed && fd >= 0)
+            close(fd);
+    }
+    if (on || held) {
+        hold_awake(on);
+        held = !clean_apply(on) || on; /* if it could not put everything back, again */
+    }
     waiting = 0;
 }
 
@@ -69,7 +79,7 @@ static void *watch(void *unused)
     for (;;) {
         usleep(record_step() || held ? 250000 : 500000);
         int on = video_is_on();
-        if (!display || (!on && !held) || waiting)
+        if (!display || waiting)
             continue;
         wanted = on, waiting = 1;
         if (display->ui_post(apply, NULL))
@@ -95,7 +105,9 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *h)
         TG_LOG(h, TG_WARN, "no folder: neither the screensaver nor the Record button is ours"); /* the video works without */
         return 0;
     }
-    snprintf(lock, sizeof lock, "%s/lock", folder);
+    snprintf(lock, sizeof lock, "%s/lock", folder), snprintf(flying, sizeof flying, "%s/flying", folder);
+    unlink(flying);
+    clip_init(h);
     can_hold = display && dji.idle && dji.idle_class && dji.object && dji.state && dji.has_reason && dji.become_busy && dji.leave_busy;
     if (!can_hold)
         TG_LOG(h, TG_WARN, "the screensaver cannot be held off here");

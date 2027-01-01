@@ -4,8 +4,8 @@
   "name": "OpenIPC",
   "version": "0.1.0",
   "sdk": "^1.0.0",
-  "summary": "Live OpenIPC (mabur) video with a USB Wi-Fi card.",
-  "description": "Shows the video and the OSD of an OpenIPC drone running mabur, received with an RTL8812AU Wi-Fi card on the goggles' USB-C port. Settings and recordings are in the folder OPENIPC on the SD card. Bench only: range and flight have never been tested.",
+  "summary": "Live OpenIPC (mabur) video with the goggles' own radio, or a USB Wi-Fi card.",
+  "description": "Shows the video and the OSD of an OpenIPC drone running mabur, with the goggles' own radio on channel 161, or with an RTL8812AU Wi-Fi card on their USB-C port. Settings and recordings are in the folder OPENIPC on the SD card. Bench only: range and flight have never been tested.",
   "authors": [{ "name": "The tinkerglass-mod-openipc-mabur contributors" }],
   "license": "AGPL-3.0-or-later",
   "links": { "source": "https://github.com/mikecarr/tinkerglass-mod-openipc-mabur" },
@@ -14,20 +14,24 @@
   "default": false,
   "maturity": "alpha",
   "capabilities": [
-    "transmits with a USB Wi-Fi card plugged into the goggles",
+    "restarts the goggles' O4 radio with another program in its memory while the video is on, and with DJI's firmware afterwards; not if the setting Radio says Wi-Fi card",
+    "transmits on 5805 MHz with the lowest power while the video is on, or with a USB Wi-Fi card plugged into the goggles: the replies the drone needs",
+    "does not start while a DJI aircraft is armed or another mod has the radio",
     "shows the video on the goggles' video plane, with the OSD on top",
     "records to the SD card and keeps its last two logs there",
     "records what the goggles show with their own recorder when Record is pressed, or chosen in the shortcut bar, while the video is on",
     "hides what the goggles' menu shows about a DJI aircraft, and its two messages that none is connected, while the video is on",
     "holds off the goggles' screensaver while the video is on",
-    "leaves the goggles' own radio alone"
+    "answers DJI's repeated question for its last background clip from memory while the video is on, which saves processor time"
   ],
-  "build": { "preload": { "src": ["awake.c", "clean.c", "record.c"] }, "bins": { "start": { "src": ["start.c"], "use": ["ui"] } } },
+  "build": { "preload": { "src": ["awake.c", "clean.c", "clip.c", "record.c"] }, "bins": { "start": { "src": ["start.c"], "use": ["ui"] } } },
   "assets": ["assets/*"],
   "config": {
-    "recording": { "type": "enum", "label": "Recording", "default": "Both", "options": ["Both", "OpenIPC", "DJI", "Off"], "live": true, "help": "OpenIPC: the drone's video by itself, without the OSD, to the folder OPENIPC. DJI: what you see, with the OSD, when you press Record. Both: the two at once. For OpenIPC, record in openipc.toml on the SD card must not be false. A change counts from the next start of the video." }
+    "radio": { "type": "enum", "label": "Radio", "default": "Goggles", "options": ["Goggles", "Wi-Fi card"], "live": true, "help": "Goggles: nothing to plug in, and the drone must be on channel 161. Wi-Fi card: an RTL8812AU on the USB-C port, with both antennas on it, and the channel in openipc.toml on the SD card. A change counts from the next start of the video." },
+    "link_data": { "type": "enum", "label": "Link data", "default": "On", "options": ["On", "Off"], "live": true, "help": "At the bottom left of the picture, as on mabur's ground station. Above: channel, radio speed (MCS) and width with LDPC, share of the time the drone sends, the drone's temperature, and an arrow with how many of the goggles' messages it hears and how strongly (dBm). Below: video data rate in Mbit/s, picture size, pictures a second, how unevenly they come (ms), packets lost before and after repair (%). With a Wi-Fi card also signal and signal-to-noise of its antennas. A change counts from the next start of the video." },
+    "recording": { "type": "enum", "label": "Recording", "default": "OpenIPC", "options": ["OpenIPC", "DJI", "Both", "Off"], "live": true, "help": "OpenIPC: the drone's video, without the OSD, to the folder OPENIPC; it starts by itself with the first picture. DJI: what you see, with the OSD, when you press Record. Both: the two at once, which can make the picture stutter. For OpenIPC, record in openipc.toml on the SD card must not be false. A change counts from the next start of the video." }
   },
   "menu": [
-    { "label": "OpenIPC", "subtitle": "Live video with a USB Wi-Fi card", "run": "start", "kind": "app", "priority": 220, "page_label": "Watch" }
+    { "label": "OpenIPC", "subtitle": "Live video from an OpenIPC drone", "run": "start", "kind": "app", "priority": 220, "page_label": "Watch" }
   ]
 }

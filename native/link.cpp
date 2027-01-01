@@ -22,6 +22,7 @@
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -165,6 +166,78 @@ class Out {
     size_t at_ = 0;
 };
 
+std::atomic<int> drone_ldpc{-1};
+
+/* What the pilot sees about the link, once a second: mabur's own display (gs_compact.h in mabur-ground), with its icons. What we cannot measure is left out. */
+class Stats {
+  public:
+    void packet(const mabur::node::RxBody &m)
+    {
+        static const double mbit[] = {6.5, 13, 19.5, 26, 39, 52, 58.5, 65};
+        if (m.mcs < 8)
+            speeds_[m.mcs]++, air_us_ += 40 + 8 * (m.body.size() + 30) / mbit[m.mcs];
+        for (int i = 0; i < 2 && m.phy_valid; i++)
+            strength_[i] = std::max<int>(strength_[i], m.rssi[i]), clear_[i] = std::max<int>(clear_[i], m.snr[i]);
+    }
+    void picture(size_t bytes, uint64_t now)
+    {
+        double pause = now - last_;
+        if (last_ && pause_ >= 0 && pause < 1000)
+            uneven_ += (std::abs(pause - pause_) - uneven_) / 16;
+        pause_ = last_ && pause < 1000 ? pause : -1, last_ = now;
+        pictures_++, bytes_ += bytes;
+    }
+    std::string lines(int channel, bool linked, const mabur::rc::Telem *t, std::optional<double> lost, std::optional<double> missing, double seconds, uint64_t sent)
+    {
+        int mcs = std::max_element(speeds_, speeds_ + 8) - speeds_;
+        t = linked ? t : nullptr;
+        std::string a = text("\U000F05A9 %d", channel), b = text("\U000F04C5 %.1f", 8e-6 * bytes_ / seconds);
+        a += speeds_[mcs] ? text("\t\U000F066A %d/20%s", mcs, drone_ldpc > 0 ? " LDPC" : "") : "\t\U000F066A --";
+        b += std::string("\t\U000F0A24 ") + static_cast<char>(LINK_SIZE);
+        a += text("\t\U000F07AF %.0f%%", std::min(100., 1e-4 * air_us_ / seconds));
+        b += text("\t\U000F0230 %.0f", pictures_ / seconds);
+        if (strength_[0] || strength_[1]) { /* only a card knows that */
+            a += text("\t\U000F04A2 %d/%d", strength_[0] - 110, strength_[1] - 110) + text("\t\U000F147D %d/%d", clear_[0], clear_[1]);
+            b += text("\t\U000F0430 %.1f", uneven_) + loss(lost, missing);
+        }
+        a += t && t->soc_temp_c > -128 ? text("\t\U000F050F %d", t->soc_temp_c) : "\t\U000F050F --";
+        if (!strength_[0] && !strength_[1])
+            b += text("\t\U000F0430 %.1f", uneven_) + loss(lost, missing);
+        /* how much of what we sent in about the last 3 s the drone has heard, and how strongly; it counts on from earlier sessions */
+        if (!t) {
+            sent_ = 0, share_ = -1;
+        } else if (!sent_ || sent - sent_ >= 60) {
+            share_ = sent_ ? std::min(100., 100. * static_cast<uint32_t>(t->rcf_rx - heard_) / (sent - sent_)) : share_;
+            heard_ = t->rcf_rx, sent_ = sent;
+        }
+        a += share_ >= 0 ? text("\t\U000F005D %.0f%%", share_) : "\t\U000F005D --";
+        if (t)
+            a += text(" %d", std::max<int>(t->up_rssi[0], t->up_rssi[1]) - 110);
+        std::fill(speeds_, speeds_ + 8, 0);
+        air_us_ = 0, pictures_ = 0, bytes_ = 0;
+        strength_[0] = strength_[1] = 0, clear_[0] = clear_[1] = -99;
+        return a + "\n" + b;
+    }
+
+  private:
+    template <class... T> static std::string text(const char *format, T... values)
+    {
+        char b[60];
+        snprintf(b, sizeof b, format, values...);
+        return b;
+    }
+    static std::string loss(std::optional<double> lost, std::optional<double> missing) /* before and after the repair, in percent */
+    {
+        return "\t\U000F033A " + (lost ? text("%.1f", 100 * *lost) : "--") + "/" + (missing ? text("%.1f", 100 * *missing) : "--");
+    }
+    int speeds_[8] = {}, strength_[2] = {}, clear_[2] = {-99, -99};
+    double air_us_ = 0, uneven_ = 0, pause_ = -1, share_ = -1;
+    long pictures_ = 0;
+    size_t bytes_ = 0;
+    uint64_t last_ = 0, sent_ = 0;
+    uint32_t heard_ = 0;
+};
+
 static bool number(const char *text, int least, int most, int *n)
 {
     char *end;
@@ -251,6 +324,7 @@ static int run(int channel, int power, int wait)
     printf("link: the %s is ready, channel %d\n", own_radio ? "radio" : "card", channel);
 
     Out out(mine);
+    Stats stats;
     long pictures = 0, damaged = 0, osds = 0;
     std::vector<uint8_t> data;
     link_head head = {};
@@ -273,6 +347,7 @@ static int run(int channel, int power, int wait)
     host.video.frame_data = host.video.frame_tail = [&](const uint8_t *d, size_t n) { data.insert(data.end(), d, d + n); };
     host.video.end_frame = [&](bool whole, const maburgs::AuLatMeta &) {
         pictures++, damaged += !whole;
+        stats.picture(data.size(), now_ms());
         head.whole = whole, head.bytes = data.size();
         out.add(head, data.data());
     };
@@ -306,7 +381,7 @@ static int run(int channel, int power, int wait)
     again.log = [](const std::string &line) { printf("link: %s\n", line.c_str()); };
     maburgs::CardRoster roster({&card}, again);
 
-    uint64_t begin = now_ms(), next = begin + 1000;
+    uint64_t begin = now_ms(), next = begin + 1000, told = begin;
     std::vector<mabur::node::RxBody> batch;
     while (!stopped && !card.refused() && !(own_radio && !card.alive())) { /* a card may come back, our radio does not */
         roster.pass(core, now_ms());
@@ -315,7 +390,7 @@ static int run(int channel, int power, int wait)
         queue.drain(batch, 5);
         uint64_t drained = now_us();
         for (auto &m : batch)
-            core.on_rx(m, drained);
+            stats.packet(m), core.on_rx(m, drained);
         core.tick(now_ms(), false);
         out.flush();
         if (out.wants_key())
@@ -335,6 +410,15 @@ static int run(int channel, int power, int wait)
                 printf("; the drone heard %u of %llu, strength %d %d, %d kbit/s%s%s", t->rcf_rx, (unsigned long long)sent.rcf, t->up_rssi[0] - 110,
                        t->up_rssi[1] - 110, t->cmd_kbps, t->flags & 128 ? ", low power" : "", t->flags & 1 ? ", no extra pictures" : "");
             printf("\n");
+            auto &telem = core.telem();
+            maburgs::StatsInput more;
+            core.fill_stats(more, now_ms());
+            auto text = stats.lines(channel, static_cast<int>(core.vrx_controller().link_state()) == 0, telem ? &*telem : nullptr, more.pre_fec_loss,
+                                    more.residual_loss, 1e-3 * (now_ms() - told), sent.rcf);
+            told = now_ms();
+            link_head h = {};
+            h.kind = LINK_STATS, h.bytes = text.size();
+            out.add(h, text.data());
             link_report();
         }
     }

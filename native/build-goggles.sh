@@ -65,5 +65,6 @@ M
 COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$work" . |
     docker run --rm -i --platform linux/amd64 --network none --cap-drop ALL --entrypoint sh opendji-mods-builder -c \
     'mkdir /tmp/w && tar -xof - -C /tmp/w && ln -s /tmp/w /w 2>/dev/null; [ -d /w ] || sed -i s,/w/,/tmp/w/,g /tmp/w/make.sh; sh /tmp/w/make.sh "$@"' sh "$@" | tar -xof - -C "$out"
-case " $* " in *" livevideo "*) cp "$MABUR_GROUND/gs/bundle/maburgs.default.toml" "$out/maburgs.toml"; cp "$here"/native/fonts/*.dpf "$out/";; esac
+case " $* " in *" livevideo "*) cp "$MABUR_GROUND/gs/bundle/maburgs.default.toml" "$out/maburgs.toml"; cp "$here"/native/fonts/*.dpf "$out/"
+    python3 "$here/native/stats_font.py" "$MABUR_GROUND/gs/player/bundle/gs_osd.gfont" "$out/stats.gfont";; esac
 for p; do [ -s "$out/$p" ] || { echo "$p was not built" >&2; exit 1; }; done

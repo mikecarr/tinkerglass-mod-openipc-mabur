@@ -1,7 +1,7 @@
 /* A card with a mabur drone behind it, for test_link.py: the messages are made by mabur's own code, the pictures come from $FAKE_PICTURES (H.265).
  * As the real one it sends no key picture unless asked to. What it is told and hears goes to $FAKE_LINK_LOG.
  * $FAKE_KEY: the drone's pairing key, 32 hexadecimal characters; else it has mabur's own.
- * $FAKE_LINK: "after=3 weak=1 gone=60 lose=30 lose_extra=31 deaf=1 rate=60 clock=4290000000", see below. */
+ * $FAKE_LINK: "after=3 weak=1 gone=60 lose=30 lose_extra=31 lose_ack=1 deaf=1 rate=60 clock=4290000000", see below. */
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -71,7 +71,7 @@ struct FakeCard : maburgs::LinkCard {
     m.mono_us = now_us();
     m.crc_ok = m.phy_valid = true;
     m.rx_channel = ch;
-    m.rssi[0] = m.rssi[1] = 60, m.snr[0] = m.snr[1] = 40;
+    m.rssi[0] = m.rssi[1] = 60, m.snr[0] = m.snr[1] = 40, m.mcs = 0;
     m.mac_seq = seq++ & 4095;
     m.body = std::move(b);
     out.push(std::move(m));
@@ -96,13 +96,15 @@ struct FakeCard : maburgs::LinkCard {
         int type = std::max(rc::frame_type(f.data(), f.size()), rc::frozen_type(f.data(), f.size()));
         say("heard %ld", type);
         if (value("deaf=", 0)) continue;
-        if (auto d = rc::parse_disc(f.data(), f.size()); d && !linked) {
+        if (auto d = rc::parse_disc(f.data(), f.size()); d) { /* every time, as the real one: an answer can get lost */
           rc::DiscAck a;
           bool ours = rc::verify_control(f.data(), f.size(), pairing, rc::TagCtx{});
           a.vrx_nonce = d->vrx_nonce, a.vtx_nonce = 7, a.channel = ch, a.seq = d->seq;
           if (!ours) a.vtx_nonce = 0, a.flags = rc::kAckKeyMismatch;
-          body(rc::pack_disc_ack(a, pairing), seq);
-          linked = ours;
+          static int acks;
+          if (acks++ < value("lose_ack=", 0)) say("lost an answer");
+          else body(rc::pack_disc_ack(a, pairing), seq);
+          linked |= ours;
         }
         if (auto r = rc::parse_rcf(f.data(), f.size())) {
           rcfs++;

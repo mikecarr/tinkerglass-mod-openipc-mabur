@@ -1,20 +1,23 @@
-"""The menu's program (mod/start.c) with tinkerglass's own screen toolkit in its form for computers, and the real livevideo with a made-up card."""
-import os, re, shutil, signal, subprocess, sys, time, unittest
+"""The menu's program (mod/start.c) with tinkerglass's own screen toolkit in its form for computers, and the real livevideo with a made-up card or radio."""
+import fcntl, os, re, shutil, signal, subprocess, sys, time, unittest
 from pathlib import Path
 
 from tests.test_link import Link
+from tests.test_link_own import OwnRadio
 from tests.test_livevideo import ROOT
 
 TINKERGLASS = Path(os.environ.get("TINKERGLASS", "/none"))
 FAKE = """#!{python}
 import os, signal, sys, time
 print("arguments", *sys.argv[1:], flush=True)
+print("stats", os.environ.get("LIVEVIDEO_STATS"), flush=True)
 {body}
 """
 
 
-@unittest.skipUnless(os.environ.get("TINKERGLASS"), "needs the tinkerglass sources")
-class Start(Link):
+class Menu:
+    RADIO = None # the setting "Radio"
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -37,21 +40,28 @@ class Start(Link):
         self.work = self.root / "work"
         self.env |= {"TG_ROOT": str(self.root), "TG_RUN_DIR": str(self.root), "TG_UI_KEYS": "-", "TG_UI_FONTS": str(TINKERGLASS / "device" / "lib" / "ui" / "font"),
                      "OPENIPC_WORK": str(self.work), "LIVEVIDEO_USB": str(self.root / "usb"), "LIVEVIDEO_SD_DEVICE": str(self.root / "none")}
+        (self.root / "data" / "tinkerglass" / "config").mkdir()
+        self.choose()
         assets = self.start.parent.parent / "assets"
         shutil.rmtree(assets)
         assets.mkdir()
         self.assets = assets
 
+    def choose(self, **settings):
+        settings = ({"radio": self.RADIO} if self.RADIO else {}) | settings
+        (self.root / "data" / "tinkerglass" / "config" / "openipc.conf").write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
+
     def plug_in(self):
         (self.usb / "idVendor").write_text("0bda\n")
 
     def real(self):
-        for name in ("livevideo", "link"):
+        for name in ("livevideo", *self.PARTS):
             shutil.copyfile(self.built / name, self.assets / name) # as installed: no program by its rights
 
     def fake(self, body):
         (self.assets / "livevideo").write_text(FAKE.format(python=sys.executable, body=body))
-        (self.assets / "link").write_text("")
+        for name in self.PARTS:
+            (self.assets / name).write_text("")
 
     def press_menu(self, **env):
         p = subprocess.Popen([self.start], env=dict(self.env, **env), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -83,6 +93,12 @@ class Start(Link):
         for name in ("popup", "gui_hide"):
             self.assertFalse((self.root / "display" / name).exists(), name)
         return (self.sd / "log.txt").read_text()
+
+
+@unittest.skipUnless(os.environ.get("TINKERGLASS"), "needs the tinkerglass sources")
+class Start(Menu, Link):
+    """With the Wi-Fi card, which has to be chosen"""
+    RADIO, PARTS = "Wi-Fi card", ("link",)
 
     # ---- with the real livevideo ----
 
@@ -148,13 +164,11 @@ class Start(Link):
     def test_the_menu_s_setting_for_recording(self):
         self.plug_in()
         self.fake("sys.exit(0)")
-        folder = self.root / "data" / "tinkerglass" / "config"
-        folder.mkdir()
         for setting, want in ((None, "arguments card\n"), ("Both", "arguments card\n"), ("OpenIPC", "arguments card\n"),
                               ("DJI", "arguments card -R\n"), ("Off", "arguments card -R\n")):
             with self.subTest(setting):
                 if setting:
-                    (folder / "openipc.conf").write_text(f"recording={setting}\n")
+                    self.choose(recording=setting)
                 p = self.press_menu()
                 self.wait_for(lambda: "arguments" in self.so_far())
                 self.wait_for(lambda: "ended with" in self.so_far())
@@ -296,10 +310,125 @@ print("something else"); sys.exit(1)""")
         self.assertFalse(self.work.exists())
 
 
+@unittest.skipUnless(os.environ.get("TINKERGLASS"), "needs the tinkerglass sources")
+class StartOwn(Menu, OwnRadio):
+    """With the goggles' own radio, as it is without a setting"""
+    PARTS = ("link_own", "fpvos_ap.bin", "fpvos_l1c_standalone.bin")
+
+    def setUp(self):
+        super().setUp()
+        self.env["FAKE_LINK"] = "rate=30"
+
+    def refuses(self, text):
+        """It says so, and DJI's radio was not touched."""
+        p = self.press_menu()
+        self.says(text)
+        self.key(p, "BACK")
+        log = self.ends(p)
+        self.assertEqual(self.calls.read_text(), "")
+        return log
+
+    def hold(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        f = open(path, "w")
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX)
+
+    def test_shows_and_records_the_video_without_a_card_and_ends_with_back(self):
+        self.real()
+        p = self.press_menu()
+        self.wait_for(lambda: len(self.shown()) > 1000)
+        self.assertNotIn("Plug in", self.so_far())
+        self.assertFalse((self.root / "display" / "popup").exists())
+        programs = subprocess.run(["ps", "-A", "-o", "args="], capture_output=True, text=True).stdout
+        self.assertRegex(programs, rf"{self.work.resolve()}/livevideo --picture own -t 0")
+        time.sleep(2)
+        self.assertIsNone(p.poll())
+        self.press_back()
+        log = self.ends(p)
+        self.assertIn("BACK was pressed", log)
+        self.assertTrue(self.given_back())
+        recorded = list(self.sd.glob("record-*.mp4"))
+        self.assertEqual(len(recorded), 1)
+        self.assertGreater(recorded[0].stat().st_size, 10000)
+
+    def test_back_while_looking_for_the_drone(self):
+        self.real()
+        p = self.press_menu(FAKE_LINK="deaf=1")
+        self.says("Looking for the drone. Is it switched on, and on channel 161?")
+        self.key(p, "BACK")
+        self.ends(p)
+        self.assertTrue(self.given_back())
+
+    def test_told_to_end_while_the_video_is_on(self):
+        self.real()
+        p = self.press_menu()
+        self.wait_for(lambda: len(self.shown()) > 1000)
+        p.send_signal(signal.SIGTERM)
+        self.ends(p)
+        self.assertTrue(self.given_back())
+
+    def test_not_while_a_dji_aircraft_is_armed(self):
+        self.real()
+        (self.root / "flying").touch()
+        self.assertNotIn("livevideo ended", self.refuses("A DJI aircraft is armed"))
+
+    def test_not_while_another_mod_has_the_radio(self):
+        self.real()
+        for lock in ("open_ofdm/view.lock", "fpvos/view.lock", "twotoz_analog/view.lock", "analog/service.lock"):
+            with self.subTest(lock):
+                self.hold(self.root / lock)
+                self.refuses("Another mod has the radio")
+                (self.root / lock).unlink() # the next file there has no lock
+
+    def test_a_computer_that_has_the_sd_card_does_not_hold_it_up_for_long(self):
+        self.real()
+        (self.root / "sdcard0").touch()
+        p = self.press_menu(LIVEVIDEO_SD=str(self.root / "mnt" / "OPENIPC"), LIVEVIDEO_SD_DEVICE=str(self.root / "sdcard0"))
+        self.says("Waiting for the SD card")
+        self.wait_for(lambda: len(self.shown()) > 1000, 18)
+        self.press_back()
+        self.assertEqual(p.wait(20), 0)
+
+    def test_what_it_starts(self):
+        self.fake("sys.exit(0)")
+        for settings, want in (({}, "arguments own\n"), ({"link_data": "Off"}, "stats 0\n"), ({"link_data": "On"}, "stats 1\n"), ({"radio": "Goggles"}, "arguments own\n"), ({"radio": "Goggles", "recording": "DJI"}, "arguments own -R\n")):
+            with self.subTest(settings):
+                self.choose(**settings)
+                p = self.press_menu()
+                self.wait_for(lambda: "ended with" in self.so_far())
+                self.key(p, "BACK")
+                self.assertIn(want, self.ends(p))
+
+    def test_radio_not_given_back(self):
+        self.fake("print('RADIO NOT RESTORED: switch the goggles off and on'); sys.exit(1)")
+        for left in (False, True):
+            with self.subTest(left):
+                if left: # also when the user has pressed BACK
+                    self.fake("def end(*_): print('RADIO NOT RESTORED: switch the goggles off and on', flush=True); os._exit(1)\nsignal.signal(signal.SIGTERM, end); print('ready', flush=True); time.sleep(60)")
+                p = self.press_menu()
+                if left:
+                    self.wait_for(lambda: "ready" in self.so_far())
+                    self.key(p, "BACK")
+                self.says("DJI's radio did not come back. Switch the goggles off and on.")
+                self.key(p, "BACK")
+                self.ends(p)
+
+    def test_not_whole(self):
+        self.fake("")
+        (self.assets / "fpvos_ap.bin").unlink()
+        p = self.press_menu()
+        self.wait_for((self.root / "display" / "popup").exists)
+        self.key(p, "BACK")
+        self.assertEqual(p.wait(10), 0)
+        self.assertFalse(self.work.exists())
+
+
 # only this file's tests here
-for name in [n for n in dir(Link) if n.startswith("test_") and n not in vars(Start)]:
-    setattr(Start, name, None)
-del Link
+for case, base in ((Start, Link), (StartOwn, OwnRadio)):
+    for name in [n for n in dir(base) if n.startswith("test_") and n not in vars(case)]:
+        setattr(case, name, None)
+del Link, OwnRadio, case, base
 
 if __name__ == "__main__":
     unittest.main()

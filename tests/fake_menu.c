@@ -1,7 +1,7 @@
 /* Stand-in for DJI's menu program and tinkerglass's loader, for mod/awake.c: fake_menu RUN_FOLDER STATE REASON [without]
  * Writes what the module does. On the input: a number is DJI's new state; r is the Record button, l held for long, m the motors; b: the shortcut bar opens, t: Record in it; v: what the menu shows;
  * f: it fades a part itself; o: another message comes, c: the same one again; x: the
- * recorder refuses the next call; i: it stops by itself. The end of the input ends it. With -DDJI: the library with DJI's own button. */
+ * recorder refuses the next call; i: it stops by itself; u: a DJI aircraft is connected, a: and armed, n: none is; g: the recorder asks for its last clip, h: something else. The end of the input ends it. With -DDJI: the library with DJI's own button. */
 #include <stdint.h>
 typedef struct view { void **class; struct view *in[12]; int count, opacity, visible; char gap[0x100]; const char *name; void *note; } view;
 #ifdef DJI
@@ -18,6 +18,16 @@ void _ZN11GlassCoolie27handleRecordCaptureKeyEventEbh(void *self, _Bool long_pre
 {
     (void)self;
     printf("DJI's button %d %d\n", long_press, trigger);
+}
+/* A question to the media service: what is asked, of whom, and the answer */
+int media_recorder_get_param(void *handle, void *param);
+int media_recorder_get_param(void *handle, void *param)
+{
+    static int asked;
+    (void)handle;
+    printf("DJI asked %u\n", *(unsigned *)param);
+    ((unsigned *)param)[2] = ++asked;
+    return 0;
 }
 /* Record in the shortcut bar */
 int DuQuickBarRecordCaptureItem_configFrameNumber(void *self);
@@ -40,14 +50,27 @@ static int state, reason, no_display;
 static const char *folder;
 static void (*volatile posted)(void *);
 
-int DuPowerManagementgIdleManager, __vmt_DuPowerManagementIdleManager;
-void *EwGetAutoObject(void *a, void *b) { return a == &DuPowerManagementgIdleManager && b == &__vmt_DuPowerManagementIdleManager ? &state : NULL; }
+int DuPowerManagementgIdleManager, __vmt_DuPowerManagementIdleManager, DuOSDgCommonStatus, __vmt_DuOSDCommonStatus;
+static int aircraft; /* 1: connected, 2: armed */
+void *EwGetAutoObject(void *a, void *b)
+{
+    return a == &DuPowerManagementgIdleManager && b == &__vmt_DuPowerManagementIdleManager ? &state : a == &DuOSDgCommonStatus && b == &__vmt_DuOSDCommonStatus ? &aircraft : NULL;
+}
+int DuOSDCommonStatus_OnGetIsUavConnectedProp(void *o) { return 0x500 | (*(int *)o > 0); } /* only the lowest byte counts */
+int DuOSDCommonStatus_OnGetIsMotorUpProp(void *o) { return 0x500 | (*(int *)o > 1); }
 int MxPowerManagementIdleManager_OnGetState(void *o) { return *(int *)o; }
 int MxPowerManagementIdleManager_Busy(void *o) { (void)o; return 0x500 | reason; } /* only the lowest byte counts */
 void MxPowerManagementIdleManager_onBecomeBusy(void *o) { printf("busy, was %d\n", *(int *)o), *(int *)o = 3; }
 void MxPowerManagementIdleManager_onLeaveBusy(void *o) { *(int *)o = 0, puts("not busy"); }
 
 static int recorder = 1, refuses;
+int media_recorder_get_param(void *handle, void *param);
+static void ask(unsigned what)
+{
+    unsigned param[150] = {what, 1};
+    int r = media_recorder_get_param(&recorder, param);
+    printf("answer %d %u\n", r, param[2]);
+}
 void _ZN11GlassCoolie27handleRecordCaptureKeyEventEbh(void *self, _Bool long_press, unsigned char trigger); /* the module's, as the next three */
 int DuQuickBarRecordCaptureItem_configFrameNumber(void *self);
 void DuQuickBarRecordCaptureItem_OnSetActive(void *self, unsigned char active);
@@ -182,6 +205,10 @@ int main(int argc, char **argv)
                 DuNotificationViewCapsule_onEvent(line_view, line_view);
             else if (*line == 'x')
                 refuses = 1;
+            else if (strchr("uan", *line))
+                aircraft = *line == 'a' ? 2 : *line == 'u';
+            else if (strchr("gh", *line))
+                ask(*line == 'g' ? 0x10 : 0x20);
             else if (*line == 'i')
                 recorder = 1;
             else

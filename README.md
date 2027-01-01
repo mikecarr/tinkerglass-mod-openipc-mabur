@@ -49,8 +49,9 @@ change the drone's settings or channel, and sends only once the card has confirm
 receives and sends nothing to the drone. That has a price: mabur encodes 60 pictures a second in two layers and leaves out the second one while no ground station answers. So 30
 pictures a second is the most it sends to these goggles, at its lowest radio speed, and it cannot adapt to a bad link.
 
-It is started from a computer over USB. For the way with the card there is also an entry for the goggles' menu, packed as a tinkerglass mod (`mod/`), which
-needs no computer: it asks for the card, starts, says what it waits for or why it ended, and BACK stops it. It has been tried twice on
+It is started from a computer over USB. For both two-way modes there is also an entry for the goggles' menu, packed as a tinkerglass mod (`mod/`), which
+needs no computer: it starts, says what it waits for or why it ended, and BACK stops it. Its setting "Radio" says whether it uses the goggles' own radio, which is
+the normal one, or asks for the card. With the own radio it has been tried three times, for 17 to 48 seconds. With the card it has been tried on
 the goggles, for 54 and 77 seconds, installed until the next restart only. Since then the limit of 2 minutes is gone for runs from the menu: 9.7 minutes at 30 pictures a second worked.
 
 | Part | State |
@@ -58,9 +59,11 @@ the goggles, for 54 and 77 seconds, installed until the next restart only. Since
 | With the card: live picture, 60 a second for 2 minutes, both ways | Works on the goggles |
 | With the card: recording to the SD card, without the OSD; settings from it | Works on the goggles |
 | Own radio: live picture, 15 a second for 2 minutes, 30 a second for 30 seconds | Works on the goggles |
-| Own radio, both ways (`livevideo own`): 30 a second for 20 seconds, the drone heard 94% of our messages | Worked on the goggles, twice |
+| Own radio, both ways (`livevideo own`): 30 a second for up to 74 seconds, the drone heard 91 to 94% of our messages | Worked on the goggles, three times |
 | Betaflight OSD | Works on the goggles |
-| Entry in the goggles' menu (`mod/`): start, messages, BACK | Works on the goggles, in a temporary installation |
+| Two lines about the link at the bottom left, with the symbols of mabur's ground station: channel, speed, airtime, drone temperature, messages heard by the drone; data rate, picture size, pictures a second, jitter, loss | Values tested on a computer; drawn on the goggles once |
+| Entry in the goggles' menu (`mod/`) with the card: start, messages, BACK | Works on the goggles, in a temporary installation |
+| The same with the own radio, and the Record button | Worked on the goggles three times, for 17 to 48 seconds; the Record button once. While DJI's recorder runs, all 4 cores are busy and about a fifth of the pictures is missing |
 | BACK, crash of the picture program, giving DJI's radio and screen back | Works on the goggles |
 | Temperature from DJI's log | Reading works on the goggles; stopping at 82 °C tested on a computer only |
 | Longer runs, delay, range, flight | Not tested |
@@ -76,7 +79,8 @@ the goggles, for 54 and 77 seconds, installed until the next restart only. Since
   starts it again, and after three crashes in two minutes goes back to DJI's menu without mods. Holding off the screensaver was tried once,
   for 9.7 minutes, and Record in DJI's shortcut bar once, for 38 seconds.
 - It stops at 82 °C, measured twice in a row. Without a temperature reading it stops after 30 s.
-- It does not start with less than 60 MB of free memory, or while OpenOFDM or the Analog mod has the radio.
+- It does not start with less than 60 MB of free memory, or while OpenOFDM or the Analog mod has the radio. With the own radio both ways also not while fpvOS or Raven has it, and from the menu not
+  while a DJI aircraft is armed.
 
 These lower the risk. They are no guarantee.
 
@@ -92,13 +96,13 @@ These lower the risk. They are no guarantee.
 | Folder | What it is for |
 |---|---|
 | `native/` | The programs that run on the goggles, their test programs, and the build scripts. See below |
-| `native/fonts/` | The Betaflight font for the OSD |
+| `native/fonts/` | The Betaflight font for the OSD. The font of the lines about the link comes from mabur-ground when building (`native/stats_font.py`) |
 | `ht/` | The first 802.11n decoder, in Python: slow, but easy to read. The tests compare the fast one in `native/` with it, and `decode.py` uses it |
 | `replay/` | The first experiment that turned a recording into video, on a computer with mabur's receive code. `livevideo` does this now; its build on a computer still uses one header from here |
 | `tests/` | The tests. The `fake_*` files stand in for the radio, the Wi-Fi card with a drone, and DJI's screen software, so no goggles are needed |
 | `tests/data/` | Recordings and reference results for the tests; its README says where they come from |
 | `docs/` | `trials.md`: how to run it on the goggles, and all results. `superpowers/plans/`: the first plan for live video, and the decisions made while building it |
-| `mod/` | The entry for the goggles' menu: `start.c` is what it starts, `awake.c` holds off the screensaver, `record.c` makes the Record button work, `clean.c` hides what DJI's menu says about a DJI aircraft, `mod.json` describes it to tinkerglass, `pack.sh` packs it with the built programs |
+| `mod/` | The entry for the goggles' menu: `start.c` is what it starts, `awake.c` holds off the screensaver and notes an armed DJI aircraft, `record.c` makes the Record button work, `clean.c` hides what DJI's menu says about a DJI aircraft, `clip.c` saves processor time that DJI's menu would use, `mod.json` describes it to tinkerglass, `pack.sh` packs it with the built programs |
 | `sdcard/` | An example of the settings file for the goggles' SD card; what else can be there is in [docs/trials.md](docs/trials.md#settings-on-the-sd-card) |
 | `notices/` | The copyright notices of the projects whose code is used here |
 
@@ -124,7 +128,7 @@ The main parts of `native/`:
 | `supervise.c` | Watches the other programs and the temperature, and gives screen and radio back to DJI's software |
 | `record.cpp` | Records the video to the SD card, with mabur's MP4 writer |
 | `link.cpp`, `link_usb.cpp` | The two-way link through the USB Wi-Fi card |
-| `link_own.cpp`, `radio.c`, `air.c`, `wave.c`, `no_scout/` | The same link with the goggles' own radio instead of the card (`livevideo own`), on channel 161 and with the lowest power only. Has run twice on the goggles, for 20 seconds at 30 pictures a second (docs/trials.md) |
+| `link_own.cpp`, `radio.c`, `air.c`, `wave.c`, `no_scout/` | The same link with the goggles' own radio instead of the card (`livevideo own`), on channel 161 and with the lowest power only. Has run three times on the goggles, for up to 74 seconds at 30 pictures a second (docs/trials.md) |
 | `card.c`, `card_usb.cpp` | A program that only listens with that card and counts packets |
 | `stream.c`, `pool.c`, `frames.c`, `rx.c`, `ldpc.c` | Without the card: take the samples of the goggles' own radio and decode them to packets |
 | `radio.patch` | The changes to OpenOFDM's program, which starts that radio |
