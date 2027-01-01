@@ -192,3 +192,38 @@ int ldpc_decode(const float *soft, const ldpc_plan *p, uint8_t *bits, int min_ro
     }
     return rounds;
 }
+
+void ldpc_encode(const uint8_t *bits, const ldpc_plan *p, uint8_t *sent)
+{
+    const row_t *rows = rows_of(p->n);
+    int z = p->n / 24, k = p->n / 2;
+    for (int w = 0; w < p->words; w++) {
+        int info = k - p->shorten / p->words - (w < p->shorten % p->words);
+        int parity = k - p->puncture / p->words - (w < p->puncture % p->words);
+        int repeat = p->repeat / p->words + (w < p->repeat % p->words);
+        uint8_t word[24 * 81] = {0}, sum[12][81] = {{0}}, *first = word + k;
+        memcpy(word, bits, info);
+        bits += info;
+        for (int r = 0; r < 12; r++)
+            for (int e = 0; e < rows[r].count && rows[r].column[e] < 12; e++)
+                for (int i = 0; i < z; i++)
+                    sum[r][i] ^= word[rows[r].column[e] * z + (i + rows[r].shift[e]) % z];
+        /* The parity part is a staircase after its first block, whose terms cancel in the sum of all rows. */
+        for (int r = 0; r < 12; r++)
+            for (int i = 0; i < z; i++)
+                first[i] ^= sum[r][i];
+        for (int r = 0; r < 11; r++) {
+            int shift = -1;
+            for (int e = 0; e < rows[r].count; e++)
+                if (rows[r].column[e] == 12)
+                    shift = rows[r].shift[e];
+            for (int i = 0; i < z; i++)
+                first[(r + 1) * z + i] = sum[r][i] ^ (r ? first[r * z + i] : 0) ^ (shift >= 0 ? first[(i + shift) % z] : 0);
+        }
+        memcpy(sent, word, info);
+        memcpy(sent + info, first, parity);
+        for (int i = 0; i < repeat; i++)
+            sent[info + parity + i] = sent[i % (info + parity)];
+        sent += info + parity + repeat;
+    }
+}

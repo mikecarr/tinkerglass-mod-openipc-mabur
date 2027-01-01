@@ -1,12 +1,12 @@
 #!/bin/sh
-# Build a program: build.sh OUTPUT [rxtest|rxlive|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest] [extra compiler options]
+# Build a program: build.sh OUTPUT [rxtest|rxlive|txtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest] [extra compiler options]
 # card and link need the sources of devourer and libusb in $DEVOURER and $LIBUSB (linktest, with tests/fake_link.cpp for the card: devourer).
 # videotest, livevideo and link need the sources of mabur and mabur-ground, whose folders are in $MABUR and $MABUR_GROUND.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1; shift
 name=rxtest
-case ${1-} in rx*|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest) name=$1; shift;; esac
+case ${1-} in rx*|txtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest) name=$1; shift;; esac
 flags="-O3 -march=armv8.2-a+crc+dotprod -Wall -Wextra -pthread"
 c="${CC:-cc} -std=gnu11 -ffast-math $flags"
 # The USB Wi-Fi card's driver, and the files which use it: $1. $2: more options for these
@@ -31,6 +31,7 @@ driver() {
 case $name in
 rx*) [ $name = rxtest ] || set -- "$@" "$here/stream.c"
     exec $c "$@" -o "$out" "$here/$name.c" "$here/pool.c" "$here/frames.c" "$here/rx.c" "$here/ldpc.c" -lm;;
+txtest) exec $c "$@" -o "$out" "$here/txtest.c" "$here/tx.c" "$here/ldpc.c" -lm;;
 gatetest) exec $c "$@" -o "$out" "$here/gatetest.c" "$here/gate.c";;
 screentest) exec $c "$@" -o "$out" "$here/screentest.c" "$here/screen.c" "$here/falcon_h265_sps.c" -ldl;;
 supervisetest) exec $c "$@" -o "$out" "$here/supervisetest.c" "$here/supervise.c";;

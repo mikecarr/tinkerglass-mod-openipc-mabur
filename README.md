@@ -115,6 +115,7 @@ The main parts of `native/`:
 | Files | What they do |
 |---|---|
 | `livevideo.c` | The program that shows the video. It uses the next five |
+| `tx.c` | Makes the Wi-Fi packets for replies to the drone, as samples. Nothing sends them yet: a start for a two-way link without the card. `txtest` tries it on a computer |
 | `video.cpp`, `gate.c` | Put packets together to pictures, with mabur's receive code; hold back pictures the decoder could not use |
 | `screen.c` | The goggles' hardware decoder and screen |
 | `osd.c` | Draws the OSD |
