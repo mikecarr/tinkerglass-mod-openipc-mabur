@@ -139,6 +139,23 @@ mabur's code.
 The log's `link` lines should say `linked`, and how many of our messages the drone heard. `WRONG KEY`: the drone has its own `/etc/mabur.key`; give the
 same one with `key_file` in `maburgs.toml`. `OTHER VERSION`: build with the mabur version that is on the drone.
 
+## The goggles' own transmitter, with the amplifiers off
+
+Whether the radio can play a Wi-Fi packet at all: it goes out of the transmitter and back into the receiver inside the chip, and nothing is
+meant to leave the goggles. No drone and no card are needed. OpenIPC must be closed; DJI's own video is away for about half a minute.
+
+```
+FPVOS=... TINKERGLASS=... sh native/build-goggles.sh BUILD loop
+python3 loopback.py make TXTEST 20 wave20 FRAME...        # and the same with 24
+./loop.sh BUILD LOGS wave20:20000:4 wave24:24000:4
+python3 loopback.py check LOGS/out.1 FRAME...
+```
+
+On 2027-01-01 four of mabur's replies came back whole at 20 and at 24 million samples a second, with the lowest and the highest gain; the error was 16 to
+20 dB below the signal. That says nothing yet about the amplifiers, the range, or sending while receiving.
+
+If it says that DJI's radio is not back, restart the goggles: the other firmware is only in the radio's memory.
+
 ## What to look at
 
 - Trial 2 is right when it says `the picture program failed` and `result 1`. `result 0` means that nothing crashed, so nothing was tested.

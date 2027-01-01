@@ -1,0 +1,10 @@
+--- a/dsp/m7/ap_fpvos.c
++++ b/dsp/m7/ap_fpvos.c
+@@ -3736,6 +3736,7 @@
+         int in_img = (addr >= FIQ_RING_BASE && addr <= FIQ_RING_BASE + FIQ_RING_SLOTS * FIQ_SLOT_BYTES - len) ||
+                      (addr >= PWR_TABLE_BASE && addr <= PWR_TABLE_BASE + PWR_TABLE_BYTES - len) ||
+                      (addr >= boot && addr <= boot + MAX_SHM_XFER - len) ||
++                     (addr == L1C_TXDFE_DESC_SHM && len == 36u * 4u) || /* openipc's loop.c: how to play what is in the TX buffer */
+                      (addr >= (uint32_t)TG_S2DSP_DSP_BURST_BASE && addr <= (uint32_t)TG_S2DSP_DSP_BURST_OUT_BASE - len) ||
+                      (addr >= (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE && addr <= (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE + 4u * FPVOS_BURST_THIN_ALL - len) ||
+                      (addr >= (uint32_t)TG_S2DSP_DSP_MAPS2_BASE &&
