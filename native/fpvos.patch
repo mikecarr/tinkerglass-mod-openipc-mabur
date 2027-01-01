@@ -1,6 +1,75 @@
 --- a/dsp/m7/ap_fpvos.c
 +++ b/dsp/m7/ap_fpvos.c
-@@ -3736,6 +3736,7 @@
+@@ -1879,6 +1879,68 @@
+         ring_copy(b0 + 64u, src, n0);
+         ring_copy(b1, src + 2u * n0, len - n0);
+     }
++    REG32(b1 + (FIQ_CHUNK_BYTES - 4u)) = g_rr_seq;
++    cm7_dmb();
++    return 2u * FIQ_CHUNK_BYTES;
++}
++
++/* ---- openipc: one antenna at 22.4 MS/s without a gap, 0.5 ms a slot, while the scheduler may send ----
++ * The header's words: 6 = LIVE_MARK | antenna, 7 = bytes, 8 and 14 = the clock (linear ticks) and how many samples there were then, 10 = kS/s,
++ * 12 = not 0: overwritten meanwhile, 13 = the gain steps, 15 = how many samples there were at the slot's end. */
++#define STREAM_F_LIVE       0x8000u
++#define LIVE_MARK           0x4c000000u
++static uint32_t g_live;
++
++static int live_begin(void) {
++    const volatile struct fpvos_l1c_mbox *mb =
++        S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
++    g_d2_on = 0u;
++    if (l1c_lite_rpc(FPVOS_L1C_CMD_SET_RATE, FPVOS_L1C_RATE_22M4, 0x0fu | FPVOS_L1C_FLAG_DOOR2, 0u) != FPVOS_L1C_OK || !mb->door2_en) return -1;
++    g_wide = g_wide_want = 1u;
++    g_comb_on = 2u; /* the gain of all four */
++    g_d2_wr0 = mb->door2_wr0;
++    g_d2_rd_samps = 0u;
++    g_rr_rd = 0u;
++    g_d2_on = 1u;
++    return 0;
++}
++
++static uint32_t live_next(void) {
++    uint32_t avail = ring_watch(0u);
++    if (avail == 0u) return 0u;
++    if (avail > DOOR2_BLOCKS - 2u) { /* too late for these */
++        const uint32_t skip = avail - 1u;
++        g_d2_rd_samps += skip * DOOR2_BLK_SAMPS;
++        g_rr_rd = (g_rr_rd + skip) % DOOR2_BLOCKS;
++        g_rr_seq += skip;
++    }
++    if (++g_rr_seq == 0u) g_rr_seq = 1u;
++    return IQ_RING_BASE + g_rr_rd * DOOR2_BLK_BYTES;
++}
++
++static uint32_t live_fill(uint32_t b0, uint32_t b1, uint32_t src, uint32_t ant) {
++    volatile uint32_t *h = S2_PHYS_PTR(volatile uint32_t, b0);
++    const uint32_t n0 = FIQ_CHUNK_BYTES - 64u;
++    const volatile struct fpvos_l1c_mbox *mb =
++        S2_PHYS_PTR(const volatile struct fpvos_l1c_mbox, TG_S2DSP_L1C_DTCM_GLOBAL);
++    for (uint32_t i = 0u; i < 16u; i++) h[i] = 0u;
++    h[0] = h[2] = g_rr_seq;
++    h[1] = FIQ_MAGIC;
++    h[3] = g_rr_bb;
++    h[6] = LIVE_MARK | (ant & 3u);
++    h[7] = DOOR2_BLK_BYTES;
++    h[8] = fpvos_sched_lin(g_rr_bb);
++    h[10] = 22400u;
++    h[13] = mb->gain_idx[0] | (uint32_t)mb->gain_idx[1] << 8 | (uint32_t)mb->gain_idx[2] << 16 | (uint32_t)mb->gain_idx[3] << 24;
++    h[14] = g_d2_wr_samps;
++    h[15] = g_d2_rd_samps + DOOR2_BLK_SAMPS;
++    src += (ant & 3u) * DOOR2_LANE_STRIDE;
++    fast_copy32(b0 + 64u, src, n0);
++    fast_copy32(b1, src + n0, DOOR2_BLK_BYTES - n0);
++    cm7_dmb();
++    h[12] = REG32(DOOR2_WR_CNT) - g_d2_wr0 - g_d2_rd_samps > DOOR2_RING_WORDS;
++    g_d2_rd_samps += DOOR2_BLK_SAMPS;
++    g_rr_rd = (g_rr_rd + 1u) % DOOR2_BLOCKS;
+     REG32(b1 + (FIQ_CHUNK_BYTES - 4u)) = g_rr_seq;
+     cm7_dmb();
+     return 2u * FIQ_CHUNK_BYTES;
+@@ -3736,6 +3798,7 @@
          int in_img = (addr >= FIQ_RING_BASE && addr <= FIQ_RING_BASE + FIQ_RING_SLOTS * FIQ_SLOT_BYTES - len) ||
                       (addr >= PWR_TABLE_BASE && addr <= PWR_TABLE_BASE + PWR_TABLE_BYTES - len) ||
                       (addr >= boot && addr <= boot + MAX_SHM_XFER - len) ||
@@ -8,6 +77,66 @@
                       (addr >= (uint32_t)TG_S2DSP_DSP_BURST_BASE && addr <= (uint32_t)TG_S2DSP_DSP_BURST_OUT_BASE - len) ||
                       (addr >= (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE && addr <= (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE + 4u * FPVOS_BURST_THIN_ALL - len) ||
                       (addr >= (uint32_t)TG_S2DSP_DSP_MAPS2_BASE &&
+@@ -3973,7 +4036,13 @@
+             if (ant_sel > 3u) ant_sel = 1u;
+             g_rr_fast = RX_RATE2 == FIQ_MAGIC;
+             g_wide = g_wide_want = 0u;
+-            ring_begin(ant_sel);
++            g_live = duplex && (req->a0 & STREAM_F_LIVE) != 0u;
++            if (!g_live) {
++                ring_begin(ant_sel);
++            } else if (live_begin() != 0) {
++                send_rsp(req->cmd, 0xe0000015u, NULL, 0u);
++                break;
++            }
+         } else {
+             l1c[0u] = FIQ_MAGIC;
+         }
+@@ -4048,7 +4117,7 @@
+                 sent++;
+                 continue;
+             }
+-            if (ring && g_rr_fast && g_wide != g_wide_want) {
++            if (ring && g_rr_fast && !g_live && g_wide != g_wide_want) {
+                 iq_ring_stop(dump);
+                 g_wide = g_wide_want;
+                 g_wide_four = g_wide ? g_wide_four_want : 0u;
+@@ -4058,7 +4127,7 @@
+                 continue;
+             }
+             if (ring) {
+-                best_base = g_wide ? wide_next(dump, &end_bb28) : ring_next(dump, &end_bb28);
++                best_base = g_live ? live_next() : g_wide ? wide_next(dump, &end_bb28) : ring_next(dump, &end_bb28);
+                 best_seq = g_rr_seq;
+             }
+             for (uint32_t s = 0u; !ring && s < FIQ_RING_SLOTS; s++) {
+@@ -4091,7 +4160,9 @@
+             uint32_t b0 = AP_BOUNCE_BASE + ping * FIQ_SLOT_BYTES;
+             uint32_t b1 = b0 + FIQ_CHUNK_BYTES;
+             uint32_t wire = 2u * FIQ_CHUNK_BYTES;
+-            if (ring && g_wide) {
++            if (ring && g_live) {
++                wire = live_fill(b0, b1, best_base, ant_sel);
++            } else if (ring && g_wide) {
+                 wire = wide_fill(b0, b1, best_base, ant_sel, end_bb28);
+             } else if (ring) {
+                 if (!g_rr_fast) {
+@@ -4132,13 +4203,13 @@
+ #ifdef FPVOS_HOST_SIM
+                 uint32_t tw_addr =
+                     wire == WIRE_WORDS ? b0 + WIRE_WORDS_TLM : (wire == FIQ_CHUNK_BYTES ? b0 : b1) + (FIQ_TLM_OFF - FIQ_CHUNK_BYTES);
+-                if (!g_wide) rxgain_keep();
++                if (!g_wide || (g_live && g_rxg_fix != RXGAIN_AUTO)) rxgain_keep();
+                 txpwr_keep();
+                 stream_tlm(tw_addr);
+ #else
+                 volatile uint32_t *tw = (volatile uint32_t *)(uintptr_t)(
+                     wire == WIRE_WORDS ? b0 + WIRE_WORDS_TLM : (wire == FIQ_CHUNK_BYTES ? b0 : b1) + (FIQ_TLM_OFF - FIQ_CHUNK_BYTES));
+-                if (!g_wide) rxgain_keep();
++                if (!g_wide || (g_live && g_rxg_fix != RXGAIN_AUTO)) rxgain_keep();
+                 txpwr_keep();
+                 stream_tlm((uint32_t)(uintptr_t)tw);
+ #endif
 --- a/include/fpvos_tx_sched.h
 +++ b/include/fpvos_tx_sched.h
 @@ -346,13 +346,15 @@

@@ -116,7 +116,9 @@ static void *find(void *argument)
             rx_push_silence(p->rx, left < 1 << 30 ? left : 1 << 30);
         frame_unpack(&e.head, p->data[p->tail % POOL_FRAMES], p->iq);
         rx_push_raw(p->rx, p->iq, e.head.samples, e.head.shift);
+        rx_stats s = rx_get_stats(p->rx);
         pthread_mutex_lock(&p->mutex);
+        p->stats.blocks = s.blocks, p->stats.open = s.open, p->stats.searching = s.seconds[RX_RESAMPLE] + s.seconds[RX_FIND];
         p->tail++;
         pthread_mutex_unlock(&p->mutex);
     }
@@ -139,6 +141,8 @@ static void *decode(void *argument)
         pthread_mutex_lock(&p->mutex);
         place *q = NULL;
         while (!q) {
+            if (p->taken < p->reported) /* those that need no decoding may be gone already, and their places used again */
+                p->taken = p->reported;
             while (p->taken < p->filled && !p->places[p->taken % PACKETS].job)
                 p->taken++;
             if (p->taken < p->filled)
@@ -260,6 +264,7 @@ pool_stats pool_get_stats(pool *p)
 {
     pthread_mutex_lock(&p->mutex);
     pool_stats s = p->stats;
+    s.waiting = p->head - p->tail;
     pthread_mutex_unlock(&p->mutex);
     return s;
 }

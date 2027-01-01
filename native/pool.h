@@ -6,8 +6,11 @@
 
 typedef struct {
     int64_t samples, radio_lost, dropped; /* raw: received; lost before us; not taken, as the finder was behind */
+    int waiting;                          /* frames */
     int restarts, most_waiting;           /* most frames waiting at once, of POOL_FRAMES */
     int given_up;                         /* packets found but not decoded, as the decoders were behind */
+    long blocks, open;                    /* the finder's, as in rx_stats */
+    double searching;                     /* seconds of a core it had for it */
 } pool_stats;
 
 enum { POOL_FRAMES = 256 };

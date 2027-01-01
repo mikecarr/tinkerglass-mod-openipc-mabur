@@ -14,26 +14,11 @@
 #include "ar8030_tx.h"
 #include "fpvos_join_defaults.h"
 #include "own.h"
+#include "power.h"
 
-enum { MOST_WAVES = 4, MOST_ROUNDS = 10, MOST_PACKETS = 30, MOST_SAMPLES = 4096, RATE = 24000000, POWER = -8 /* half dB */, FILTER_20_MHZ = 2, FRONT = 2 };
+enum { MOST_WAVES = 4, MOST_ROUNDS = 10, MOST_PACKETS = 30, MOST_SAMPLES = 4096, RATE = 24000000 };
 
 static struct { int16_t iq[2 * MOST_SAMPLES]; size_t count; } waves[MOST_WAVES];
-
-static int set_power(void)
-{
-    struct fpvos_l1c_tx_tlm state = {0};
-    char country[4] = "";
-    uint32_t region = s2_detect_region_block(country);
-    if (s2_bridge_tx_pwr_init(region, POWER, &state, 3000))
-        return printf("the radio has no calibration or no temperatures (%x, %x)\n", state.valid_mask, state.temp_flags), -1;
-    int r = s2_bridge_tx_pwr_set(OWN_MHZ * 1000, FRONT, 2, 0, 0, POWER, FILTER_20_MHZ, 0, &state, 2000);
-    int power = (int8_t)(state.solved_word1 >> 8);
-    printf("power %.1f dBm, rules of %s, amplifiers %d and %d C, chip %.1f C\n", power / 2.0, country, (int8_t)state.temps_word,
-           (int8_t)(state.temps_word >> 8), (int16_t)(state.temps_word >> 16) / 10.0);
-    if (r || state.reject_mask || power > POWER)
-        return printf("the radio refuses, or would use more power (%d, %x)\n", r, state.reject_mask), -1;
-    return 0;
-}
 
 static int send_wave(int i)
 {
@@ -69,7 +54,7 @@ int main(int argc, char **argv)
     if (own_read_firmware())
         return 2;
     const char *pause = getenv("SEND_PAUSE_MS"); /* for the tests */
-    int bad = own_take() || set_power();
+    int bad = own_take() || own_set_power();
     for (int n = 0; n < rounds * count && !bad && !own_stopped; n++) {
         bad = send_wave(n % count);
         sent += !bad;

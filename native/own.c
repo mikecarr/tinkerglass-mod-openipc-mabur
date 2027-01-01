@@ -13,13 +13,15 @@ static void stop(int s) { (void)s; own_stopped = 1; }
 static s2_load_plan firmware;
 
 /* fpvOS's settings double the rate four times on the way to 247 MHz, which takes up to 15.4 million samples a second. With three it is twice that. */
-void own_settings(size_t count, double rate, uint32_t s[36])
+void own_settings_at(uint32_t address, size_t count, double rate, uint32_t s[36])
 {
-    ar8030_s2_build_txdfe_desc(S2_TX_BUF_BASE, count, 0x60, s);
+    ar8030_s2_build_txdfe_desc(address, count, 0x60, s);
     s[1] = (s[1] & ~(15u << 24)) | DOUBLINGS << 24;
     s[12] = rate * (1 << DOUBLINGS) / 247e6 * (1 << 29) + 0.5;
     s[16] = (s[16] & ~(0xffu << 16)) | (0xffu >> DOUBLINGS) << 16; /* the doublings to leave out */
 }
+
+void own_settings(size_t count, double rate, uint32_t s[36]) { own_settings_at(S2_TX_BUF_BASE, count, rate, s); }
 
 size_t own_read_samples(const char *name, int16_t *iq, size_t most)
 {

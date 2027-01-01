@@ -13,6 +13,7 @@ extern volatile sig_atomic_t own_stopped; /* by a signal, or after a minute */
 
 /* How the transmitter is to play `count` samples of S2_TX_BUF_BASE, at 8 to 30.8 million a second. */
 void own_settings(size_t count, double rate, uint32_t settings[36]);
+void own_settings_at(uint32_t address, size_t count, double rate, uint32_t settings[36]); /* or of there */
 
 /* Reads pairs of 16-bit samples, which the transmitter takes 12 bits of. Returns how many, or 0 and says why: it must be a multiple of 1024. */
 size_t own_read_samples(const char *name, int16_t *iq, size_t most);

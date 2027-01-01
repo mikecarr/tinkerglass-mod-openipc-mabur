@@ -836,23 +836,29 @@ static int is_tone(const rx *r, int at)
     return c * c + d * d > 0.36f * p * p;
 }
 
+/* A value v stands for the middle of its step, v + 1/2: with v itself, quiet noise of only 0 and -1 would seem as loud as it has -1. */
 static float raw_energy(const rx *r, int at)
 {
     int shift = shared_shift(r->raw_shift + at, r->raw);
     if (shift < 0) {
-        float sum = 0;
+        float sum = 0, middle = 0;
         for (int i = at; i < at + r->raw; i++) {
             float x = ldexpf(r->raw_i[i], r->raw_shift[i]), y = ldexpf(r->raw_q[i], r->raw_shift[i]);
             sum += x * x + y * y;
+            float step = ldexpf(1, r->raw_shift[i]);
+            middle += step * (x + y) + step * step / 2;
         }
-        return sum;
+        return sum > 0 ? sum + middle : 0; /* lost samples are zeros */
     }
-    int32x4_t sum = vdupq_n_s32(0);
+    int32x4_t sum = vdupq_n_s32(0), all = sum;
+    const int8x16_t one = vdupq_n_s8(1);
     for (int i = at; i < at + r->raw; i += 16) {
         int8x16_t x = vld1q_s8(r->raw_i + i), y = vld1q_s8(r->raw_q + i);
         sum = vdotq_s32(vdotq_s32(sum, x, x), y, y);
+        all = vdotq_s32(vdotq_s32(all, x, one), y, one);
     }
-    return ldexpf(vaddvq_s32(sum), 2 * shift);
+    int squares = vaddvq_s32(sum);
+    return squares ? ldexpf(squares + vaddvq_s32(all) + r->raw / 2, 2 * shift) : 0;
 }
 
 typedef struct { int32x4_t re, im; } iq4;
@@ -904,8 +910,9 @@ static void convert(rx *r, int at)
     r->count += r->out;
 }
 
-/* Whether the block holds more than noise. Also keeps track of the noise. */
-static int is_loud(rx *r, float energy)
+/* Whether the block holds more than noise. Also keeps track of the noise. `least`: what a block has that is quieter than a step of its scale. The
+ * noise may have been measured on a finer one. */
+static int is_loud(rx *r, float energy, float least)
 {
     if (energy > 0 && (r->floor_count == 0 || energy < r->lowest))
         r->lowest = energy;
@@ -920,6 +927,7 @@ static int is_loud(rx *r, float energy)
     float floor = r->floors[0];
     for (int i = 1; i < r->floors_known; i++)
         floor = r->floors[i] < floor ? r->floors[i] : floor;
+    floor = floor > least ? floor : least;
     return energy > 2 * floor; /* the quietest of many blocks lies some 25 % below the average */
 }
 
@@ -948,7 +956,7 @@ static void process_raw(rx *r)
             r->position = r->resume - r->base;
             r->resume = 0, r->open = 1;
         }
-        int loud = is_loud(r, raw_energy(r, r->raw_at)) && !is_tone(r, r->raw_at);
+        int loud = is_loud(r, raw_energy(r, r->raw_at), ldexpf(r->raw / 2, 2 * r->raw_shift[r->raw_at])) && !is_tone(r, r->raw_at);
         r->quiet = loud ? 0 : r->quiet + 1;
         if (!r->open && loud) {
             int before = r->raw_at >= (BEFORE + 1) * r->raw ? BEFORE : 0;
@@ -957,8 +965,10 @@ static void process_raw(rx *r)
                 convert(r, r->raw_at - b * r->raw);
             r->open = 1;
         }
+        r->stats.blocks++;
         if (!r->open)
             continue;
+        r->stats.open++;
         convert(r, r->raw_at);
         if (++unprocessed == 8 || r->quiet >= AFTER)
             PROCESS();
@@ -1072,7 +1082,7 @@ const rx_stats *rx_work_stats(const rx_work *w) { return &w->stats; }
 rx *rx_new(double offset_hz, int raw_rate, void (*on_packet)(void *, const rx_packet *),
            rx_job *(*hand_over)(void *, rx_job *), void *context)
 {
-    if (raw_rate != 30720000 && raw_rate != 27000000 && raw_rate != 0)
+    if (raw_rate != 30720000 && raw_rate != 27000000 && raw_rate != 22400000 && raw_rate != 0)
         return NULL;
     make_tables();
     rx *r = calloc(1, sizeof *r);
@@ -1081,7 +1091,8 @@ rx *rx_new(double offset_hz, int raw_rate, void (*on_packet)(void *, const rx_pa
     r->job = rx_job_new(), r->work = hand_over ? NULL : rx_work_new();
     if (!r->job || (!r->work && !hand_over))
         return rx_free(r), NULL;
-    r->raw = raw_rate == 27000000 ? 432 : raw_rate ? 192 : 0, r->out = raw_rate == 27000000 ? 320 : 125;
+    r->raw = raw_rate == 27000000 ? 432 : raw_rate == 22400000 ? 224 : raw_rate ? 192 : 0;
+    r->out = raw_rate == 27000000 ? 320 : raw_rate == 22400000 ? 200 : 125;
     r->capacity = raw_rate ? NEAR : CAPACITY;
     r->on_packet = on_packet, r->hand_over = hand_over, r->context = context;
     r->raw_count = r->raw_at = RAW_KEEP * r->raw, r->raw_base = -r->raw_at; /* silence for the filter to look back on */
@@ -1115,6 +1126,7 @@ void rx_add_stats(rx_stats *sum, const rx_stats *s)
     for (int i = 0; i < RX_STAGES; i++)
         sum->seconds[i] += s->seconds[i];
     sum->candidates += s->candidates, sum->headers += s->headers, sum->codewords += s->codewords, sum->rounds += s->rounds;
+    sum->blocks += s->blocks, sum->open += s->open;
 }
 
 rx_stats rx_get_stats(const rx *r)

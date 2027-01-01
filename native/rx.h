@@ -17,7 +17,7 @@ typedef struct rx rx;
 typedef struct rx_job rx_job;   /* a packet found, still to be decoded */
 typedef struct rx_work rx_work; /* what decoding needs */
 
-/* `offset_hz` is where the signal's centre lies in the samples, `raw_rate` 30.72 or 27 MS/s, or 0 for rx_push_20m.
+/* `offset_hz` is where the signal's centre lies in the samples, `raw_rate` 30.72, 27 or 22.4 MS/s, or 0 for rx_push_20m.
  * Without `hand_over` every packet is decoded and goes to on_packet. With it, on_packet only gets those that cannot be;
  * the others go to hand_over as jobs for rx_do, on any thread, and it returns another job to fill. A job must not be
  * used after rx_free. Call rx_new from one thread at a time; after that each rx may have its own. */
@@ -38,7 +38,7 @@ void rx_do(rx_work *, rx_job *); /* completes the job's packet; its psdu is in t
 
 /* For speed tests. */
 void rx_set_min_rounds(rx *, int rounds);
-typedef struct { double seconds[RX_STAGES]; long candidates, headers, codewords, rounds; } rx_stats;
+typedef struct { double seconds[RX_STAGES]; long candidates, headers, codewords, rounds, blocks, open; } rx_stats; /* open: blocks searched, of all */
 rx_stats rx_get_stats(const rx *);
 const rx_stats *rx_work_stats(const rx_work *);
 void rx_add_stats(rx_stats *sum, const rx_stats *);

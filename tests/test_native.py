@@ -1,4 +1,5 @@
 """The C decoder in native/ must give the same packets as the Python one."""
+import re
 import struct
 import subprocess
 import tempfile
@@ -7,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+import loopback
 from ht import iqp, receiver
 from tests import ht_tx, test_live
 from tests.test_iqp import write
@@ -102,6 +104,36 @@ class Native(unittest.TestCase):
         noise = rng.normal(size=50000) + 1j * rng.normal(size=50000)
         self.assertEqual(self.decode(noise), [])
         self.assertEqual(self.decode(noise + 5 * np.exp(0.7j * np.arange(50000))), [])
+
+    def test_the_rate_of_our_own_firmware(self):
+        for snr in (25, 8):
+            with self.subTest(snr=snr):
+                psdus = [frame(1405, seed=n) for n in range(4)]
+                sent = np.concatenate([np.hstack([ht_tx.packet(f, use_ldpc=True, stbc=True), np.zeros((2, 250))]) for f in psdus], axis=1)
+                x = ht_tx.through_air(sent, PATHS, snr, cfo_hz=30e3)
+                x = loopback.resample(np.concatenate([x, np.zeros(-len(x) % 50)]), 100, 112)
+                x = x * np.exp(-2j * np.pi * 0.5e6 / 22.4e6 * np.arange(len(x))) * 60 / np.abs(x).max()
+                path = Path(self.dir.name) / "own.iqp"
+                with open(path, "wb") as f:
+                    for n, at in enumerate(range(0, len(x), 11200)):
+                        part = x[at:at + 11200]
+                        f.write(struct.pack("<IHBBHHI", 0x31505149, n, 13, 0, len(part), 60, 0))
+                        f.write(np.round(np.stack([part.real, part.imag], 1)).astype(np.int8).tobytes())
+                self.assertEqual([p[-1] for p in self.run_c(path) if p[-2]], psdus)
+
+    def test_rests_while_it_is_quiet(self):
+        """The radio's noise is hardly a step of the 8 bits. Its average moves a little, and with that how many of the samples are -1, not 0."""
+        rng = np.random.default_rng(7)
+        for name, scale in (("one scale", lambda n: 4), ("finer now and then", lambda n: 3 if n % 150 < 10 else 4)):
+            with self.subTest(name):
+                blocks = []
+                for n in range(1200):
+                    noise = rng.normal(5.6 * np.sin(n / 9), 6.4, (11200, 2)) / 2 ** scale(n)
+                    blocks.append(struct.pack("<IHBBHHI", 0x31505149, n, 13, scale(n), 11200, 1, 0) + np.floor(noise).astype(np.int8).tobytes())
+                path = Path(self.dir.name) / "quiet.iqp"
+                path.write_bytes(b"".join(blocks))
+                said = subprocess.run([self.program, path], check=True, capture_output=True, text=True).stdout
+                self.assertLess(int(re.search(r"searched (\d+) %", said)[1]), 10, said)
 
     def recording(self, **options):
         psdus = [frame(1405, seed=n) for n in range(4)]

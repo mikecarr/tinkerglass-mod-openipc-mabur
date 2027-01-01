@@ -3,24 +3,24 @@
 #include <arm_neon.h>
 #include <string.h>
 
-enum { IQ44_30M = 6, IQ66_27M = 9, IQ88_30M = 12 };
+enum { IQ44_30M = 6, IQ66_27M = 9, IQ88_30M = 12, IQ88_22M = 13 /* not OpenOFDM's: from our own firmware, turns.h */ };
 
 int frame_rate(const frame_header *h)
 {
     int format = h->format & 15;
-    return format == IQ66_27M ? 27000000 : format == IQ44_30M || format == IQ88_30M ? 30720000 : 0;
+    return format == IQ88_22M ? 22400000 : format == IQ66_27M ? 27000000 : format == IQ44_30M || format == IQ88_30M ? 30720000 : 0;
 }
 
 int frame_bytes(const frame_header *h)
 {
     int format = h->format & 15;
-    return format == IQ66_27M ? (h->samples + 1) / 2 * 3 : format == IQ88_30M ? 2 * h->samples : h->samples;
+    return format == IQ66_27M ? (h->samples + 1) / 2 * 3 : format >= IQ88_30M ? 2 * h->samples : h->samples;
 }
 
 void frame_unpack(const frame_header *h, const uint8_t *data, int8_t *iq)
 {
     int format = h->format & 15, bytes = frame_bytes(h), at = 0;
-    if (format == IQ88_30M) {
+    if (format == IQ88_30M || format == IQ88_22M) {
         memcpy(iq, data, bytes);
     } else if (format == IQ44_30M) { /* I in the high half */
         for (; at + 16 <= bytes; at += 16, iq += 32) {

@@ -171,6 +171,32 @@ python3 loopback.py single TXTEST one FRAME
 python3 loopback.py heard heard FRAME
 ```
 
+### Receiving and sending in turns
+
+`both` receives with our own firmware instead of OpenOFDM's: one antenna at 22.4 million samples a second, without a gap. With packets it also
+**transmits**, as above, each time the drone has been quiet for 3 ms, 30 at most. No video yet. In fpvOS's simulator of the chip nothing was lost
+in 0.85 s, and bursts were within a microsecond of their time; that simulator does not know how fast the real chip copies and
+what the receiver hears while the transmitter is on.
+
+Tried on the goggles on 2027-01-01, receiving only, 20 s: 2313 packets whole, 1265 missing, 2.9% of the samples lost. 93% came whole in the first 10 s,
+then fewer and fewer. Two more runs the same day with fixed gains found why. The receiving
+thread ran late: with real-time priority nothing was lost. And the radio adds a constant to its samples that changes with the gain and with time, up to
+half as large as the signal: of 16 ms recorded with gain 32, no packet of 6 could be read, and all 6 without the constant. `both` removes it now. The next run
+crashed after 10 s, and the goggles had to be restarted: more than 32 packets in a row that cannot be decoded upset the decoders' queue (`pool.c`). That is
+fixed, and the run after that did not crash, but 71% of the samples were skipped: without the constant, `rx.c` measured quiet noise far too low and searched
+all the time. That is fixed too, with about a sixth of the work in quiet parts on a computer. With it, 3098 packets came whole, 8 damaged and 500 not at all in 20 s: 500 of 500 in the
+first 3 s, and later hardly any missing but when the finder was behind, 8% of the time. A steady gain (`both` chooses it
+itself now; the radio is overdriven from about 1800) and priority for the decoder did not help. 200 ms kept from such a moment showed why: samples go to
+the decoder in 8 bits with a changing scale, and noise below one step measures as half a step. Measured on the finer scale, it made all noise on the coarser one
+seem a signal for the next 0.2 s. With that fixed, the same 200 ms are searched 7% of the time, not 100%, with the same packets found. The run with that, 20 s:
+**3591 packets whole, none damaged, 11 missing**, nothing lost or skipped, 0.24 cores for finding packets and 0.57 for decoding them.
+
+```
+./loop.sh both BUILD LOGS 20                              # with the drone on channel 161: only receives
+./loop.sh both BUILD LOGS 20:24,28,32,36,40                # five gains in turn, 2 dB a step, more is less gain
+./loop.sh both BUILD LOGS 20 one
+```
+
 ## What to look at
 
 - Trial 2 is right when it says `the picture program failed` and `result 1`. `result 0` means that nothing crashed, so nothing was tested.

@@ -1,13 +1,14 @@
 #!/bin/bash
-# Runs native/loop.c or native/send.c once on the goggles over USB (docs/trials.md):
+# Runs native/loop.c, send.c or both.c once on the goggles over USB (docs/trials.md):
 #   loop.sh BUILD_FOLDER LOG_FOLDER WAVE:RATE:GAIN...     the amplifiers stay off
 #   loop.sh send BUILD_FOLDER LOG_FOLDER ROUNDS WAVE...   this TRANSMITS, unless ROUNDS is 0
+#   loop.sh both BUILD_FOLDER LOG_FOLDER SECONDS[:GAIN,...] [WAVE...] receives the drone; with WAVEs it also TRANSMITS
 # Copies the program, the radio's firmware and the WAVE files to /tmp/loop, which is in memory, runs it there,
 # fetches what the radio recorded, and removes its own files again.
 set -u
 program=loop
-[ "${1-}" != send ] || { program=send; shift; }
-[ $# -ge 3 ] || { echo "loop.sh [send] BUILD_FOLDER LOG_FOLDER [ROUNDS] WAVE..."; exit 2; }
+case ${1-} in send|both) program=$1; shift;; esac
+[ $# -ge 3 ] || { echo "loop.sh [send|both] BUILD_FOLDER LOG_FOLDER [ROUNDS|SECONDS] WAVE..."; exit 2; }
 build=$1 logs=$2 first=out; shift 2
 [ $program = loop ] || { first=$1; shift; }
 folder=/tmp/loop
@@ -30,7 +31,7 @@ clean() {
 }
 trap clean EXIT
 adb push "${files[@]}" $folder/ > /dev/null || exit 1
-adb shell "cd $folder && chmod 700 $program && ./$program $first ${plays[*]} 2>&1; echo \"result \$?\"" | tee "$logs/output.txt"
+adb shell "cd $folder && chmod 700 $program && ./$program $first ${plays[*]-} 2>&1; echo \"result \$?\"" | tee "$logs/output.txt"
 for i in $(seq 0 $n); do adb pull $folder/out.$i "$logs/" > /dev/null 2>&1; done
 adb shell "$stock" | grep -q stock && echo "DJI's radio is there" || echo "DJI'S RADIO IS NOT THERE: restart the goggles"
 tail -1 "$logs/output.txt" | grep -q '^result 0'

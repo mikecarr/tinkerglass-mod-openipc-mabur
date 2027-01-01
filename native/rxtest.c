@@ -87,7 +87,7 @@ int main(int argc, char **argv)
         return perror(out), 1;
     int rate = raw ? 30720000 : rate_of(f);
     if (!rate)
-        return fprintf(stderr, "%s: not an IQP1 recording with 30.72 or 27 MS/s samples\n", argv[1]), 1;
+        return fprintf(stderr, "%s: not an IQP1 recording with 30.72, 27 or 22.4 MS/s samples\n", argv[1]), 1;
     rx *r = rx_new(raw ? 0 : offset, raw ? 0 : rate, on_packet, NULL, &res);
     if (!r)
         return fprintf(stderr, "out of memory\n"), 1;
@@ -108,6 +108,7 @@ int main(int argc, char **argv)
     double total = 0;
     printf("%.3f s of signal: %ld good, %ld bad, %ld other; %ld looks, %ld codewords, %.2f rounds each\n", signal, res.good,
            res.bad, res.other, s->candidates, s->codewords, s->codewords ? (double)s->rounds / s->codewords : 0);
+    printf("searched %.0f %% of the blocks outside packets\n", s->blocks ? 100.0 * s->open / s->blocks : 0);
     for (int i = 0; i < RX_STAGES; total += s->seconds[i++])
         printf("%-11s %6.1f %% of one core\n", names[i], 100 * s->seconds[i] / signal);
     printf("%-11s %6.1f %%\n", "total", 100 * total / signal);

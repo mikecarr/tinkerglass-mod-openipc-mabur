@@ -64,6 +64,14 @@ class LoopTrial(unittest.TestCase):
         self.assertFalse((self.root / "there").exists())
         self.assertNotIn("sends", self.run_it()[1])
 
+    def test_both_without_waves_only_gets_the_seconds(self):
+        (self.root / "build" / "both").write_text("#!/bin/sh\necho listens $# $*\n")
+        env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}")
+        done = subprocess.run(["/bin/bash", ROOT / "loop.sh", "both", self.root / "build", self.root / "logs", "20"], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("listens 1 20\n", done.stdout)
+        self.assertFalse((self.root / "there").exists())
+
     def test_a_failure_is_told_and_cleaned_up(self):
         self.program("exit 1")
         code, text = self.run_it()

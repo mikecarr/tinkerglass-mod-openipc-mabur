@@ -1,14 +1,14 @@
 #!/bin/sh
-# Build a program: build.sh OUTPUT [rxtest|rxlive|txtest|loop|looptest|send|sendtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest] [extra compiler options]
+# Build a program: build.sh OUTPUT [rxtest|rxlive|txtest|loop|looptest|send|sendtest|both|bothtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest] [extra compiler options]
 # card and link need the sources of devourer and libusb in $DEVOURER and $LIBUSB (linktest, with tests/fake_link.cpp for the card: devourer).
-# loop and send need the sources of fpvOS in $FPVOS, and tinkerglass's device/sdk in $TG_SDK (looptest and sendtest, with tests/fake_s2.c for
-# the radio: only fpvOS).
+# loop, send and both need the sources of fpvOS in $FPVOS, and tinkerglass's device/sdk in $TG_SDK (looptest, sendtest and bothtest, with
+# tests/fake_s2.c and fake_turns.c for the radio: only fpvOS).
 # videotest, livevideo and link need the sources of mabur and mabur-ground, whose folders are in $MABUR and $MABUR_GROUND.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1; shift
 name=rxtest
-case ${1-} in rx*|txtest|loop|looptest|send|sendtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest) name=$1; shift;; esac
+case ${1-} in rx*|txtest|loop|looptest|send|sendtest|both|bothtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest) name=$1; shift;; esac
 flags="-O3 -march=armv8.2-a+crc+dotprod -Wall -Wextra -pthread"
 c="${CC:-cc} -std=gnu11 -ffast-math $flags"
 # The USB Wi-Fi card's driver, and the files which use it: $1. $2: more options for these
@@ -36,10 +36,16 @@ case $name in
 rx*) [ $name = rxtest ] || set -- "$@" "$here/stream.c"
     exec $c "$@" -o "$out" "$here/$name.c" "$here/pool.c" "$here/frames.c" "$here/rx.c" "$here/ldpc.c" -lm;;
 txtest) exec $c "$@" -o "$out" "$here/txtest.c" "$here/tx.c" "$here/ldpc.c" -lm;;
-loop*|send*)
+loop*|send*|both*)
     : "${FPVOS:?is not set: the folder of the fpvOS sources}"
+    more=
+    case $name in
+    both) more="$here/turns.c $here/pool.c $here/frames.c $here/rx.c $here/ldpc.c";;
+    bothtest) more="-I$here $here/../tests/fake_turns.c $here/pool.c $here/frames.c $here/rx.c $here/ldpc.c";;
+    esac
+    [ -z "$more" ] || flags="$flags -ffast-math"
     if [ $name = ${name%test} ]; then set -- "$@" "-I${TG_SDK:?is not set: the folder device/sdk of tinkerglass}" "$FPVOS/service/s2_loader.c"; else set -- "$@" "$here/../tests/fake_s2.c"; fi
-    exec ${CC:-cc} -std=gnu11 $flags -I"$FPVOS/include" -I"$FPVOS/gen" "$@" -o "$out" "$here/${name%test}.c" "$here/own.c" \
+    exec ${CC:-cc} -std=gnu11 $flags -I"$FPVOS/include" -I"$FPVOS/gen" "$@" -o "$out" "$here/${name%test}.c" "$here/own.c" $([ ${name%test} = loop ] || echo "$here/power.c") $more \
         $(for f in ar8030_tx ar8030_dsp_rx ar8030_ldpc ar8030_osd open8030_mac open8030_dev; do echo "$FPVOS/service/$f.c"; done) -lm;;
 gatetest) exec $c "$@" -o "$out" "$here/gatetest.c" "$here/gate.c";;
 screentest) exec $c "$@" -o "$out" "$here/screentest.c" "$here/screen.c" "$here/falcon_h265_sps.c" -ldl;;
