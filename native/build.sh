@@ -1,14 +1,15 @@
 #!/bin/sh
-# Build a program: build.sh OUTPUT [rxtest|rxlive|txtest|loop|looptest|send|sendtest|both|bothtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest] [extra compiler options]
+# Build a program: build.sh OUTPUT [rxtest|rxlive|txtest|loop|looptest|send|sendtest|both|bothtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest|link_own|link_owntest] [extra compiler options]
 # card and link need the sources of devourer and libusb in $DEVOURER and $LIBUSB (linktest, with tests/fake_link.cpp for the card: devourer).
 # loop, send and both need the sources of fpvOS in $FPVOS, and tinkerglass's device/sdk in $TG_SDK (looptest, sendtest and bothtest, with
 # tests/fake_s2.c and fake_turns.c for the radio: only fpvOS).
+# link_own, which has the goggles' own radio, needs those of fpvOS instead (link_owntest: with tests/fake_s2.c and fake_air.cpp for the radio).
 # videotest, livevideo and link need the sources of mabur and mabur-ground, whose folders are in $MABUR and $MABUR_GROUND.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1; shift
 name=rxtest
-case ${1-} in rx*|txtest|loop|looptest|send|sendtest|both|bothtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest) name=$1; shift;; esac
+case ${1-} in rx*|txtest|loop|looptest|send|sendtest|both|bothtest|videotest|livevideo|gatetest|screentest|supervisetest|osdtest|card|link|linktest|link_own|link_owntest) name=$1; shift;; esac
 flags="-O3 -march=armv8.2-a+crc+dotprod -Wall -Wextra -pthread"
 c="${CC:-cc} -std=gnu11 -ffast-math $flags"
 # The USB Wi-Fi card's driver, and the files which use it: $1. $2: more options for these
@@ -35,13 +36,13 @@ driver() {
 case $name in
 rx*) [ $name = rxtest ] || set -- "$@" "$here/stream.c"
     exec $c "$@" -o "$out" "$here/$name.c" "$here/pool.c" "$here/frames.c" "$here/rx.c" "$here/ldpc.c" -lm;;
-txtest) exec $c "$@" -o "$out" "$here/txtest.c" "$here/tx.c" "$here/ldpc.c" -lm;;
+txtest) exec $c "$@" -o "$out" "$here/txtest.c" "$here/wave.c" "$here/tx.c" "$here/ldpc.c" -lm;;
 loop*|send*|both*)
     : "${FPVOS:?is not set: the folder of the fpvOS sources}"
     more=
     case $name in
-    both) more="$here/turns.c $here/pool.c $here/frames.c $here/rx.c $here/ldpc.c";;
-    bothtest) more="-I$here $here/../tests/fake_turns.c $here/pool.c $here/frames.c $here/rx.c $here/ldpc.c";;
+    both) more="$here/air.c $here/turns.c $here/pool.c $here/frames.c $here/rx.c $here/ldpc.c";;
+    bothtest) more="-I$here $here/../tests/fake_turns.c $here/air.c $here/pool.c $here/frames.c $here/rx.c $here/ldpc.c";;
     esac
     [ -z "$more" ] || flags="$flags -ffast-math"
     if [ $name = ${name%test} ]; then set -- "$@" "-I${TG_SDK:?is not set: the folder device/sdk of tinkerglass}" "$FPVOS/service/s2_loader.c"; else set -- "$@" "$here/../tests/fake_s2.c"; fi
@@ -67,9 +68,13 @@ gs=$MABUR_GROUND/gs/src
 objects=$(mktemp -d)
 trap 'rm -r "$objects"' EXIT
 case $name in link*)
-    : "${DEVOURER:?is not set: the folder of the devourer sources}"
+    case $name in
+    link_own*) : "${FPVOS:?is not set: the folder of the fpvOS sources}"; set -- "$@" -DOWN_RADIO
+        scout=$here/no_scout;; # nothing of devourer, whose licence does not go with that of fpvOS
+    *) : "${DEVOURER:?is not set: the folder of the devourer sources}"; scout=$DEVOURER/src;;
+    esac
     includes="-I$gs -I$MABUR/common/include -I$MABUR_GROUND/third_party -I$MABUR/third_party -idirafter $MABUR/third_party/mavlink"
-    cxx="${CXX:-c++} -std=c++20 -O2 -pthread $includes -I$DEVOURER/src"
+    cxx="${CXX:-c++} -std=c++20 -O2 -pthread $includes -I$scout"
     options=$* more=
     case ${CXX-} in *android*) cxx="$cxx -fexperimental-library";; esac # as in driver()
     export cxx objects options
@@ -79,6 +84,24 @@ case $name in link*)
     ${AR:-ar} rc "$objects/mabur.a" "$objects"/*.o
     rm "$objects"/*.o
     $cxx -Wall -Wextra -Wno-missing-field-initializers "$@" -c "$here/link.cpp" -o "$objects/link.o"
+    case $name in link_own*)
+        radio="${CC:-cc} -std=gnu11 $flags -ffast-math -I$FPVOS/include -I$FPVOS/gen $*"
+        files="$here/radio.c $here/air.c $here/wave.c $here/tx.c $here/own.c $here/power.c $here/pool.c $here/frames.c $here/rx.c $here/ldpc.c"
+        if [ $name = link_own ]; then
+            radio="$radio -I${TG_SDK:?is not set: the folder device/sdk of tinkerglass}"
+            files="$files $here/turns.c $FPVOS/service/s2_loader.c"
+        else
+            radio="$radio -DTX_LIMIT=1600"
+            files="$files $here/../tests/fake_s2.c"
+            $cxx -O3 -ffast-math -w -I"$MABUR_GROUND/tests" -DTX_LIMIT=1600 "$@" -c "$here/../tests/fake_air.cpp" -o "$objects/fake.o"
+        fi
+        for f in ar8030_tx ar8030_dsp_rx ar8030_ldpc ar8030_osd open8030_mac open8030_dev; do files="$files $FPVOS/service/$f.c"; done
+        for f in $files; do $radio -c "$f" -o "$objects/c-$(basename "$f").o"; done
+        $cxx -Wall -Wextra -Wno-missing-field-initializers "$@" -c "$here/link_own.cpp" -o "$objects/link_own.o"
+        more="$more -lm"
+        ${CXX:-c++} -pthread "$@" -o "$out" "$objects"/*.o "$objects/mabur.a" $more
+        exit;;
+    esac
     if [ $name = linktest ]; then
         $cxx -w -I"$MABUR_GROUND/tests" "$@" -c "$here/../tests/fake_link.cpp" -o "$objects/fake.o"
     else

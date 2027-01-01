@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
+import loopback
+
 from ht import coding, receiver
 from tests import ht_tx
 from tests import test_ldpc_stbc
@@ -54,6 +56,21 @@ class Transmit(unittest.TestCase):
                 np.asarray(x / LEVEL, np.complex64).tofile(source)
                 subprocess.run([self.folder / "rxtest", source, "-r", "-o", out], check=True, stdout=subprocess.DEVNULL)
                 self.assertEqual(out.read_bytes()[20:], psdu)
+
+    def test_the_samples_for_the_radio(self):
+        """native/wave.c makes what loopback.py made for the packets that the drone heard."""
+        source, wave, want = (self.folder / n for n in ("frame", "wave", "want"))
+        for size in (48, 55, 57, 90):
+            with self.subTest(size=size):
+                source.write_bytes(frame(size)[:-4])
+                subprocess.run([self.folder / "txtest", source, wave, "wave"], check=True, stdout=subprocess.DEVNULL)
+                loopback.make_single(self.folder / "txtest", source.read_bytes(), want)
+                a, b = (np.fromfile(f, np.int16).reshape(-1, 2) @ [1, 1j] for f in (wave, want))
+                self.assertIn(len(b) - len(a), (0, 1024))  # that one leaves more room after the packet
+                a = np.concatenate([a, np.zeros(len(b) - len(a))])
+                self.assertLess(np.mean(np.abs(a - b) ** 2), 1e-3 * np.mean(np.abs(b) ** 2))
+        source.write_bytes(frame(200)[:-4])
+        self.assertEqual(subprocess.run([self.folder / "txtest", source, wave, "wave"], capture_output=True).returncode, 1)
 
     def test_the_level_is_kept_and_nothing_is_cut_off(self):
         for level in (100, LEVEL, 2000):

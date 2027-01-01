@@ -2,7 +2,7 @@
 # Builds the programs for the goggles in a container without network: build-goggles.sh FOLDER PROGRAM...
 # PROGRAM: radio, or one of build.sh's. Needs $OPENOFDM, $TINKERGLASS (its checkout) and $TG_STREAM (folder of tg_stream.h)
 # for radio, $MABUR and $MABUR_GROUND for livevideo, videotest and link,
-# $DEVOURER and $LIBUSB for card and link, $FPVOS and $TINKERGLASS for loop, send and both, which come with the radio's firmware.
+# $DEVOURER and $LIBUSB for card and link, $FPVOS and $TINKERGLASS for loop, send, both and link_own (this one also mabur's), which come with the radio's firmware.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=$1; shift
@@ -26,7 +26,7 @@ case " $* " in *" radio "*)
     (cd "$work" && patch -s -p1 --fuzz=0 -i src/native/radio.patch)
     cp "$here/native/ring.h" "$work/view/";;
 esac
-case " $* " in *" loop "*|*" send "*|*" both "*)
+case " $* " in *" loop "*|*" send "*|*" both "*|*" link_own "*)
     mkdir "$work/fpvos" "$work/tgsdk"
     for f in dsp include gen service; do cp -R "$FPVOS/$f" "$work/fpvos/"; done
     cp "$TINKERGLASS"/device/sdk/*.h "$work/tgsdk/"
@@ -47,7 +47,7 @@ for p; do
         $CC -o /tmp/o/radio /tmp/radio/*.o -ldl -lm
     else
         sh src/native/build.sh /tmp/o/$p $p -mtune=cortex-a55 >&2
-        if [ "$p" = loop ] || [ "$p" = send ] || [ "$p" = both ]; then # as tinkerglass builds them
+        if [ "$p" = loop ] || [ "$p" = send ] || [ "$p" = both ] || [ "$p" = link_own ]; then # as tinkerglass builds them
             for i in ap_fpvos:fpvos_ap l1c_fpvos:fpvos_l1c_standalone; do
                 s=$FPVOS/dsp/m7/${i%:*} o=${i#*:}
                 $bin/clang --target=armv7em-none-eabi -mcpu=cortex-m7 -mthumb -mfloat-abi=soft -O2 -ffreestanding -fno-builtin -std=gnu11 \
@@ -66,3 +66,4 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$work" . |
     docker run --rm -i --platform linux/amd64 --network none --cap-drop ALL --entrypoint sh opendji-mods-builder -c \
     'mkdir /tmp/w && tar -xof - -C /tmp/w && ln -s /tmp/w /w 2>/dev/null; [ -d /w ] || sed -i s,/w/,/tmp/w/,g /tmp/w/make.sh; sh /tmp/w/make.sh "$@"' sh "$@" | tar -xof - -C "$out"
 case " $* " in *" livevideo "*) cp "$MABUR_GROUND/gs/bundle/maburgs.default.toml" "$out/maburgs.toml"; cp "$here"/native/fonts/*.dpf "$out/";; esac
+for p; do [ -s "$out/$p" ] || { echo "$p was not built" >&2; exit 1; }; done

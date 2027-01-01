@@ -3,7 +3,10 @@
 #pragma once
 #include <stdint.h>
 
-enum { TX_MOST = 896, TX_MOST_SAMPLES = 24000 }; /* bytes of a frame; the samples it takes are fewer */
+#ifndef TX_LIMIT /* the simulated drone of the tests sends longer ones */
+#define TX_LIMIT 896
+#endif
+enum { TX_MOST = TX_LIMIT, TX_MOST_SAMPLES = 26 * TX_MOST + 2000 }; /* bytes of a frame; the samples it takes are fewer */
 
 void tx_make_tables(void); /* once, before anything else */
 

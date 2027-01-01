@@ -206,6 +206,28 @@ In the first 6 s others used the channel too, the finder fell behind, and about 
 ./loop.sh both BUILD LOGS 20 one
 ```
 
+### mabur's own link with the goggles' radio
+
+`livevideo own` is `livevideo card` without the card: mabur-ground's link engine (`link.cpp`), but its messages go out between the drone's pictures as above,
+and the drone's packets come from our own receiver. The drone has to be on channel 161. It may only be asked for MCS 0 and 1, which are what the receiver reads.
+`link_own` gives the radio back to DJI's software when it ends; if it crashes, `livevideo` does so with `link_own stock`.
+
+First run on the goggles (2027-01-01, 20 s, near the drone, which was not armed): **linked within the first second, the drone heard 357 of 381 messages**, 575
+of 600 pictures shown, 4 damaged, about 30 a second, with OSD. mabur changed between its two slowest speeds by itself. All of the 415 packets went out in time.
+Load: `link_own` 1.96 cores, all programs mostly 2.4 to 3.2 of 4, at most 3.66 at the start; 80 MB of memory free, 46 °C. So there is little room for 60 a second.
+Not tried: more than 20 s, range, an armed drone (60 a second).
+
+On a computer, with a drone simulated on the air (`tests/fake_air.cpp`):
+
+| Pictures a second | Our messages that the drone heard | Damaged pictures |
+| --- | --- | --- |
+| 30 | about 9 of 10 | 0 of 185 |
+| 60 | about 6 of 10, 12 a second: the pauses are too short to wait for a sure one | 0 of 357 |
+
+```
+./trial.sh BUILD LOGS "./livevideo own -t 20 -R"          # BUILD with link_own. This TRANSMITS
+```
+
 ## What to look at
 
 - Trial 2 is right when it says `the picture program failed` and `result 1`. `result 0` means that nothing crashed, so nothing was tested.

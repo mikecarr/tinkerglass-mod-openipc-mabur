@@ -187,8 +187,10 @@ struct FakeCard : maburgs::LinkCard {
   maburgs::ScoutFrames frames() const override { return {}; }
 };
 
+#ifndef FAKE_AIR
 UsbCard make_card(int channel, BodyQueue& queue) {
   auto card = std::make_unique<FakeCard>(queue, channel);
   auto* c = card.get();
   return {std::move(card), [c](int power) { say("power %ld", power); (void)c; return !value("weak=", 0); }};
 }
+#endif

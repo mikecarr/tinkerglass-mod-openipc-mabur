@@ -98,6 +98,8 @@ struct rx {
     int raw_count, raw_at;         /* raw_at: the next block to look at */
     int64_t raw_base;              /* stream position of raw_i[0]; a multiple of a block */
     int open, quiet, waiting;      /* converting; quiet blocks in a row; in the middle of a packet */
+    int64_t seen; /* where the training symbols of the last look without a packet began */
+    float seen_energy; /* and how loud it was where that look began: there nothing louder had begun yet */
     float floors[FLOORS], lowest;
     int floor_at, floor_count, floors_known;
 };
@@ -813,6 +815,11 @@ static void process(rx *r)
         r->position = b * BLOCK;
         if (b + 1 + WINDOW > blocks || r->position + SEARCH > r->count)
             break;
+        int seen = r->seen - r->base; /* still the beginning of the packet that was no use, unless something louder has begun */
+        if (r->position < seen + NFFT && energy_at(r, r->position + BLOCK) < 3 * r->seen_energy) {
+            r->position += BLOCK;
+            continue;
+        }
         r->stats.candidates++;
         int ltf = find_training(r, r->position), end = ltf >= 0 ? decode_at(r, ltf) : NOTHING;
         if (end == IN_PACKET)
@@ -821,6 +828,8 @@ static void process(rx *r)
             r->waiting = 1;
             break;
         }
+        if (end == NOTHING && ltf >= 0)
+            r->seen = r->base + ltf, r->seen_energy = energy_at(r, r->position + BLOCK);
         r->position = end > r->position + 16 ? end : r->position + (end == NOTHING ? AFTER_NOTHING : 16);
     }
     double jobs = r->work ? r->work->stats.seconds[RX_DEMODULATE] + r->work->stats.seconds[RX_LDPC] - before : 0;

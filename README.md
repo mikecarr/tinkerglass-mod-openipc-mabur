@@ -58,6 +58,7 @@ the goggles, for 54 and 77 seconds, installed until the next restart only. Since
 | With the card: live picture, 60 a second for 2 minutes, both ways | Works on the goggles |
 | With the card: recording to the SD card, without the OSD; settings from it | Works on the goggles |
 | Own radio: live picture, 15 a second for 2 minutes, 30 a second for 30 seconds | Works on the goggles |
+| Own radio, both ways (`livevideo own`): 30 a second for 20 seconds, the drone heard 94% of our messages | Worked on the goggles, once |
 | Betaflight OSD | Works on the goggles |
 | Entry in the goggles' menu (`mod/`): start, messages, BACK | Works on the goggles, in a temporary installation |
 | BACK, crash of the picture program, giving DJI's radio and screen back | Works on the goggles |
@@ -116,13 +117,14 @@ The main parts of `native/`:
 |---|---|
 | `livevideo.c` | The program that shows the video. It uses the next five |
 | `tx.c` | Makes the Wi-Fi packets for replies to the drone, as samples. A start for a two-way link without the card. `txtest` tries it on a computer |
-| `loop.c`, `send.c`, `both.c`, `turns.c`, `power.c`, `own.c`, `fpvos.patch` | `loop` plays such packets with the goggles' own transmitter and records them inside the radio's chip, with the amplifiers off. `send` sends a few of them at the lowest power: in the first run a Wi-Fi card heard 28 of 30. `both` is to receive the drone and send between its pictures (`turns.c`); on the goggles the drone has heard 29 of 30 packets sent between its own (docs/trials.md). Built with the fpvOS mod's sources, whose firmware it puts into the radio's memory. `loop.sh` runs them, `loopback.py` makes the samples and checks what came back |
+| `loop.c`, `send.c`, `both.c`, `turns.c`, `power.c`, `own.c`, `fpvos.patch` | `loop` plays such packets with the goggles' own transmitter and records them inside the radio's chip, with the amplifiers off. `send` sends a few of them at the lowest power: in the first run a Wi-Fi card heard 28 of 30. `both` receives the drone and sends between its pictures (`turns.c`); on the goggles the drone has heard 29 of 30 packets sent between its own (docs/trials.md). Built with the fpvOS mod's sources, whose firmware it puts into the radio's memory. `loop.sh` runs them, `loopback.py` makes the samples and checks what came back |
 | `video.cpp`, `gate.c` | Put packets together to pictures, with mabur's receive code; hold back pictures the decoder could not use |
 | `screen.c` | The goggles' hardware decoder and screen |
 | `osd.c` | Draws the OSD |
 | `supervise.c` | Watches the other programs and the temperature, and gives screen and radio back to DJI's software |
 | `record.cpp` | Records the video to the SD card, with mabur's MP4 writer |
 | `link.cpp`, `link_usb.cpp` | The two-way link through the USB Wi-Fi card |
+| `link_own.cpp`, `radio.c`, `air.c`, `wave.c`, `no_scout/` | The same link with the goggles' own radio instead of the card (`livevideo own`), on channel 161 and with the lowest power only. Has run once on the goggles, for 20 seconds at 30 pictures a second (docs/trials.md) |
 | `card.c`, `card_usb.cpp` | A program that only listens with that card and counts packets |
 | `stream.c`, `pool.c`, `frames.c`, `rx.c`, `ldpc.c` | Without the card: take the samples of the goggles' own radio and decode them to packets |
 | `radio.patch` | The changes to OpenOFDM's program, which starts that radio |

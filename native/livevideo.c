@@ -4,13 +4,14 @@
  *   livevideo live [-t SECONDS] [-n] [-O] [-f MHZ] [-o OFFSET_KHZ] [-g GAIN_DB] [-w DECODERS] [-p PORT]    -n: not on the screen, -O: no OSD
  *   livevideo card [-t SECONDS] [-n] [-O] [-c CHANNEL] [-P POWER] [-W SECONDS] [-R]    both ways, with a USB Wi-Fi card: see link.cpp
  *       -R: no recording to the SD card (record.h)
+ *   livevideo own [-t SECONDS] [-n] [-O] [-R]    both ways with the goggles' own radio, on channel 161 and with the lowest power only: see radio.h
  *       From the goggles' menu (../mod/start.c) 0 seconds, until BACK, is possible too, and normal.
  *       channel, power, seconds and record can also be in openipc.toml on the SD card (link.h); the options go first
  *   livevideo packets FILE [-t SECONDS] [-n]                 recorded packets, at their speed
  *   livevideo clip FILE.h265 [-t SECONDS] [-r PICTURES_PER_SECOND]    a recorded video, again and again
  *
  * It starts itself a second time for the picture, and for `live` the program `radio` next to it (OpenOFDM's, see
- * radio.patch), for `card` the program `link`; this first one opens neither screen nor radio but sees to it that DJI's software gets both back. */
+ * radio.patch), for `card` the program `link`, for `own` `link_own`; this first one opens neither screen nor radio but sees to it that DJI's software gets both back. */
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -40,7 +41,7 @@ static void stop(int s) { (void)s; stopped = 1; }
 
 typedef struct {
     const char *mode, *file;
-    int seconds, given, no_screen, no_osd, no_record, mhz, gain, decoders, port, wait;
+    int own, seconds, given, no_screen, no_osd, no_record, mhz, gain, decoders, port, wait;
     const char *channel, *power; /* for link */
     double offset_khz, rate;
 } options;
@@ -57,7 +58,8 @@ static int read_options(int argc, char **argv, options *o)
     if (argc < 2)
         return -1;
     o->mode = argv[1];
-    int live = !strcmp(o->mode, "live") || !strcmp(o->mode, "card");
+    o->own = !strcmp(o->mode, "own");
+    int live = !strcmp(o->mode, "live") || !strcmp(o->mode, "card") || o->own;
     if (!live) {
         if ((strcmp(o->mode, "clip") && strcmp(o->mode, "packets")) || argc < 3)
             return -1;
@@ -82,6 +84,8 @@ static int read_options(int argc, char **argv, options *o)
         default: return -1;
         }
     o->seconds = o->seconds < 1 ? !from_menu() : o->seconds > MAX_SECONDS ? MAX_SECONDS : o->seconds;
+    if (o->own && o->given & 6)
+        return fprintf(stderr, "the goggles' own radio has one channel and one power only\n"), -1;
     char *end;
     long power = strtol(o->power, &end, 10);
     return optind == argc && o->rate > 0 && end != o->power && !*end && power >= 0 && power <= LINK_MAX_POWER && o->wait >= 0 && o->wait <= 300 ? 0 : -1;
@@ -526,7 +530,7 @@ static int show_pictures(void)
     signal(SIGTERM, stop), signal(SIGINT, stop);
     if (s.alive >= 0)
         fcntl(s.alive, F_SETFD, FD_CLOEXEC);
-    int card = !strcmp(o->mode, "card");
+    int card = o->own || !strcmp(o->mode, "card");
     if (!card && !(s.video = video_new(config ? config : "maburgs.toml", on_picture, NULL)))
         return 1;
     const char *fonts = getenv("LIVEVIDEO_FONTS");
@@ -589,12 +593,14 @@ static int show_pictures(void)
 /* ---- the first program ---- */
 
 /* Keeps OpenOFDM from starting while we have the radio, and us while it runs. */
-static int lock_openofdm(void)
+static int lock_openofdm(int needed)
 {
     char path[256];
     const char *root = getenv("TG_RUN_ROOT");
     snprintf(path, sizeof path, "%s/open_ofdm/view.lock", root && *root ? root : "/data/tinkerglass/run");
     int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0666);
+    if (fd < 0 && !needed && errno == ENOENT)
+        return 0;
     if (fd < 0)
         return fprintf(stderr, "OpenOFDM is not installed: %s: %s\n", path, strerror(errno)), -1;
     for (int i = 0; flock(fd, LOCK_EX | LOCK_NB); i++) { /* its menu looks at the lock for a moment now and then */
@@ -725,7 +731,10 @@ static void read_sd(options *o)
     char time[20] = "until BACK";
     if (o->seconds)
         snprintf(time, sizeof time, "%d s", o->seconds);
-    printf("openipc.toml: channel %s, power %s, %s%s\n", channel, power, time, no_record ? ", no recording" : "");
+    if (o->own)
+        printf("openipc.toml: %s%s; its channel and power are for the card\n", time, no_record ? ", no recording" : "");
+    else
+        printf("openipc.toml: channel %s, power %s, %s%s\n", channel, power, time, no_record ? ", no recording" : "");
 }
 
 /* The socket between `link` and the picture program (link.h) */
@@ -747,17 +756,17 @@ int main(int argc, char **argv)
     if (second)
         argv[1] = argv[0], argc--, argv++;
     if (read_options(argc, argv, &s.o))
-        return fprintf(stderr, "livevideo live | card | packets FILE | clip FILE   [-t SECONDS] [-n] ...\n"), 2;
+        return fprintf(stderr, "livevideo live | card | own | packets FILE | clip FILE   [-t SECONDS] [-n] ...\n"), 2;
     if (second)
         _exit(show_pictures()); /* without DJI's libraries' own endings, as they expect the decoder to be stopped */
 
     long memory = stream_free_megabytes();
     if (memory >= 0 && memory < LEAST_MEMORY)
         return fprintf(stderr, "only %ld MB of memory are free, %d are needed\n", memory, LEAST_MEMORY), 1;
-    int live = !strcmp(s.o.mode, "live"), card = !strcmp(s.o.mode, "card");
-    if (live && lock_openofdm())
+    int live = !strcmp(s.o.mode, "live"), own = s.o.own, card = own || !strcmp(s.o.mode, "card");
+    if ((live || own) && lock_openofdm(live))
         return 1;
-    if (live && analog_has_radio())
+    if ((live || own) && analog_has_radio())
         return fprintf(stderr, "the Analog mod has the radio: close it, or switch the goggles off and on\n"), 1;
     if (card)
         wait_for_sd(s.o.wait), read_sd(&s.o);
@@ -784,17 +793,20 @@ int main(int argc, char **argv)
     snprintf(radio, sizeof radio, "%s/radio", folder);
     snprintf(mhz, sizeof mhz, "%d", s.o.mhz), snprintf(gain, sizeof gain, "%d", s.o.gain);
     char *receive[] = {radio, "--iq-capture", "-f", mhz, "--gain", gain, NULL}, *restore[] = {radio, "stock", NULL};
-    snprintf(link, sizeof link, "%s/link", folder);
+    snprintf(link, sizeof link, "%s/link%s", folder, own ? "_own" : "");
     snprintf(wait, sizeof wait, "%d", s.o.wait);
     char *both[] = {link, "-c", (char *)s.o.channel, "-P", (char *)s.o.power, "-W", wait, NULL};
+    char *own_link[] = {link, "-c", "161", NULL}, *own_restore[] = {link, "stock", NULL};
+    if (own && chdir(folder)) /* where the radio's firmware is */
+        return perror(folder), 1;
     if (card && make_link())
         return 1;
     setenv("LIVEVIDEO_NO_SCREEN", "1", 1);
     if (live)
         make_ring(folder);
     setenv("TG_RUN_DIR", folder, 1);
-    run_plan plan = {.radio = live ? receive : card ? both : NULL, .picture = picture, .restore = live ? restore : NULL,
-                     .start_seconds = live ? RADIO_START + 30 : card ? s.o.wait + 30 : 30,
+    run_plan plan = {.radio = live ? receive : own ? own_link : card ? both : NULL, .picture = picture, .restore = live ? restore : own ? own_restore : NULL,
+                     .start_seconds = live || own ? RADIO_START + 30 : card ? s.o.wait + 30 : 30,
                      .seconds = s.o.seconds, .temperature = thermal_folder(), .log = dji_log()};
     int result = supervise(&plan);
     if (!s.o.no_screen && !s.o.no_osd)

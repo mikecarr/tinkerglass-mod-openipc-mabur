@@ -30,4 +30,9 @@ struct UsbCard {
     std::function<bool(int)> set_power; /* of the open card, 0 to LINK_MAX_POWER in steps of about 0.5 dB; false: not certain that it is set */
 };
 UsbCard make_card(int channel, maburgs::BodyQueue &);
+
+/* Only with link_own.cpp, whose "card" is the goggles' own radio. The first two return 0, or 3 if DJI's software did not get it back. */
+int link_end();
+int link_stock(); /* for another `link` that could not do so */
+void link_report();
 #endif

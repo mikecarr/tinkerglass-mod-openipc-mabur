@@ -5,7 +5,7 @@
 
 #include "ldpc.h"
 
-enum { NFFT = 64, CP = 16, BITS = 52 /* in a symbol */, MOST_SYMBOLS = 290, SEED = 0x5d };
+enum { NFFT = 64, CP = 16, BITS = 52 /* in a symbol */, MOST_SYMBOLS = TX_MOST / 3, SEED = 0x5d };
 
 typedef struct { float re, im; } cf;
 typedef struct { cf tone[NFFT]; int used; } spectrum;

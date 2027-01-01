@@ -66,6 +66,16 @@ class Trial(unittest.TestCase):
         self.assertFalse((self.root / "lv").exists())
         self.assertTrue(clip.exists())
 
+    def test_the_goggles_own_radio(self):
+        (self.root / "build" / "radio").unlink()
+        for name in ("link_own", "fpvos_ap.bin", "fpvos_l1c_standalone.bin"):
+            (self.root / "build" / name).write_text("")
+        done = self.run_trial("ls; [ -x link_own ] && ./livevideo 0")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name in ("link_own", "fpvos_ap.bin", "fpvos_l1c_standalone.bin"):
+            self.assertIn(name, done.stdout)
+        self.assertFalse((self.root / "lv").exists())
+
     def test_a_failure_is_told_and_cleaned_up(self):
         done = self.run_trial("./livevideo 1")
         self.assertEqual(done.returncode, 1)

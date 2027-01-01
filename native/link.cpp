@@ -5,6 +5,8 @@
  *
  * With a maburgs.toml or a mabur.key (the drone's pairing key) in the SD card's folder it uses those: see link.h.
  *
+ * As `link_own` it uses the goggles' own radio instead of a card (link_own.cpp), on channel 161 only; `link_own stock` gives it back to DJI's software.
+ *
  * It sends only what the drone needs to fly the picture: search, feedback and repeats. mabur-ground would also change the drone's settings
  * (its channel width, to ours) and move it to another channel; Guard keeps all that from the card. */
 #include <fcntl.h>
@@ -12,6 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -31,6 +34,15 @@
 #include "mabur/rc_proto.h"
 
 namespace rc = mabur::rc;
+
+#ifdef OWN_RADIO
+constexpr bool own_radio = true;
+#else
+constexpr bool own_radio = false;
+int link_end() { return 0; }
+int link_stock() { return 2; }
+void link_report() {}
+#endif
 
 static volatile sig_atomic_t stopped;
 static void stop(int) { stopped = 1; }
@@ -203,6 +215,16 @@ static maburgs::Config read_settings()
     return config;
 }
 
+/* Our own receiver reads only the two slowest speeds, so the drone must not be asked for others. */
+static void limit_speed(maburgs::Config &config)
+{
+    auto &link = config.link;
+    auto &steps = link.ladder_cfg.ladder;
+    steps.erase(std::remove_if(steps.begin(), steps.end(), [](const auto &s) { return s.mcs > 1 || s.bw != 20; }), steps.end());
+    if (steps.empty() || link.static_mcs > 1)
+        throw std::runtime_error("maburgs.toml has no speed that the goggles' own radio can receive (MCS 0 or 1)");
+}
+
 static int run(int channel, int power, int wait)
 {
     const char *ends = getenv("LIVEVIDEO_LINK");
@@ -215,16 +237,18 @@ static int run(int channel, int power, int wait)
     config.radio.channels = {static_cast<uint8_t>(channel)};
     config.radio.pin = channel;
     config.radio.relays.clear();
+    if (own_radio)
+        limit_speed(config);
 
     maburgs::BodyQueue queue;
     Guard card(make_card(channel, queue), channel, power);
     for (uint64_t start = now_ms(); !card.open_and_start(); usleep(200000))
-        if (stopped || card.refused() || now_ms() - start >= wait * 1000ull) {
-            if (!card.opened())
+        if (stopped || card.refused() || own_radio || now_ms() - start >= wait * 1000ull) {
+            if (!card.opened() && !own_radio)
                 printf("link: no card (RTL8812AU) found, or it cannot be used\n");
             return !stopped;
         }
-    printf("link: the card is ready, channel %d\n", channel);
+    printf("link: the %s is ready, channel %d\n", own_radio ? "radio" : "card", channel);
 
     Out out(mine);
     long pictures = 0, damaged = 0, osds = 0;
@@ -284,7 +308,7 @@ static int run(int channel, int power, int wait)
 
     uint64_t begin = now_ms(), next = begin + 1000;
     std::vector<mabur::node::RxBody> batch;
-    while (!stopped && !card.refused()) {
+    while (!stopped && !card.refused() && !(own_radio && !card.alive())) { /* a card may come back, our radio does not */
         roster.pass(core, now_ms());
         core.begin_pass(now_ms());
         batch.clear();
@@ -311,11 +335,12 @@ static int run(int channel, int power, int wait)
                 printf("; the drone heard %u of %llu, strength %d %d, %d kbit/s%s%s", t->rcf_rx, (unsigned long long)sent.rcf, t->up_rssi[0] - 110,
                        t->up_rssi[1] - 110, t->cmd_kbps, t->flags & 128 ? ", low power" : "", t->flags & 1 ? ", no extra pictures" : "");
             printf("\n");
+            link_report();
         }
     }
     core.shutdown();
     card.stop();
-    return card.refused();
+    return card.refused() || (own_radio && !stopped);
 }
 
 int main(int argc, char **argv)
@@ -323,14 +348,20 @@ int main(int argc, char **argv)
     int channel = 64, power = LINK_POWER, wait = 60, ok = 1;
     for (int c; (c = getopt(argc, argv, "c:P:W:")) != -1;)
         ok &= c == 'c' ? number(optarg, 1, 177, &channel) : c == 'P' ? number(optarg, 0, LINK_MAX_POWER, &power) : c == 'W' && number(optarg, 0, 300, &wait);
-    if (!ok || optind != argc)
+    bool stock = own_radio && argc == 2 && !strcmp(argv[1], "stock");
+    if (!stock && (!ok || optind != argc))
         return fprintf(stderr, "link [-c CHANNEL] [-P POWER] [-W SECONDS]\n"), 2;
     setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (stock)
+        return link_stock();
     signal(SIGPIPE, SIG_IGN), signal(SIGHUP, SIG_IGN);
     signal(SIGTERM, stop), signal(SIGINT, stop);
+    int result = 1;
     try {
-        return run(channel, power, wait);
+        result = run(channel, power, wait);
     } catch (const std::exception &e) {
-        return fprintf(stderr, "link: %s\n", e.what()), 1;
+        fprintf(stderr, "link: %s\n", e.what());
     }
+    int given_back = link_end();
+    return given_back ? given_back : result;
 }

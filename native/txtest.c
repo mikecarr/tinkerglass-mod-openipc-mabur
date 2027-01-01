@@ -1,10 +1,12 @@
 /* Make a packet and time it: txtest FRAME OUTPUT LEVEL
- * FRAME: a file with the frame, without its checksum. OUTPUT: pairs of 16-bit samples at 20 MS/s. */
+ * FRAME: a file with the frame, without its checksum. OUTPUT: pairs of 16-bit samples at 20 MS/s, or with LEVEL "wave" as in wave.h. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "tx.h"
+#include "wave.h"
 
 static double now(void)
 {
@@ -27,10 +29,10 @@ int main(int argc, char **argv)
     tx_make_tables();
     double start = now();
     for (int i = 0; i < 100; i++)
-        count = tx_packet(frame, length, atof(argv[3]), iq);
+        count = !strcmp(argv[3], "wave") ? wave_make(frame, length, iq) : tx_packet(frame, length, atof(argv[3]), iq);
     double each = (now() - start) / 100;
     if (!count)
-        return fprintf(stderr, "txtest: a frame has 1 to %d bytes\n", TX_MOST), 1;
+        return fprintf(stderr, "txtest: the frame is empty or too long\n"), 1;
     FILE *out = fopen(argv[2], "wb");
     if (!out || fwrite(iq, 4, count, out) != (size_t)count || fclose(out))
         return perror(argv[2]), 1;

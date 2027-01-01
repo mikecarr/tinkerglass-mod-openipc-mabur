@@ -129,6 +129,24 @@ class Native(unittest.TestCase):
                         f.write(np.round(np.stack([part.real, part.imag], 1)).astype(np.int8).tobytes())
                 self.assertEqual([p[-1] for p in self.run_c(path) if p[-2]], psdus)
 
+    def test_looks_once_at_each_foreign_packet(self):
+        """Other Wi-Fi nearby: short packets of the old kind, which begin as ours do. 29 of 30 looks went to them on the goggles."""
+        foreign = ht_tx.packet(frame(20))[:, :400]  # without the header that only 802.11n has
+        x = ht_tx.through_air(np.tile(np.hstack([foreign, np.zeros((1, 1600))]), 50), PATHS[:1], 20, 30e3)
+        path = Path(self.dir.name) / "foreign.c64"
+        x.astype(np.complex64).tofile(path)
+        said = subprocess.run([self.program, path, "-r"], check=True, capture_output=True, text=True).stdout
+        self.assertIn(int(re.search(r"(\d+) looks", said)[1]), range(50, 66), said)
+
+    def test_a_weak_foreign_packet_hides_no_louder_one(self):
+        ours = ht_tx.packet(frame(400), use_ldpc=True, stbc=True)
+        for later in range(0, 480, 20):
+            with self.subTest(later=later):
+                both = np.zeros((2, 4000 + ours.shape[1]), complex)
+                both[:, later:later + ours.shape[1]] = ours
+                both[0, :400] += 0.1 * ht_tx.packet(frame(20))[0, :400]
+                self.assertEqual([p[-1] for p in self.decode(ht_tx.through_air(both, PATHS, 25)) if p[-2]], [frame(400)])
+
     def test_rests_while_it_is_quiet(self):
         """The radio's noise is hardly a step of the 8 bits. Its average moves a little, and with that how many of the samples are -1, not 0."""
         rng = np.random.default_rng(7)

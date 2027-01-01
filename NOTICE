@@ -15,9 +15,9 @@ It contains, or changes, parts of these works. Their own notices are in the fold
 - The OpenOFDM mod for tinkerglass, AGPL-3.0-or-later: native/radio.patch changes it, and mod/awake.c holds off the
   screensaver as its src/stock_ui.c does. See notices/NOTICE-openofdm-mod.
 - The fpvOS mod for tinkerglass (https://github.com/OpenOFDM/tinkerglass-mod-fpvos), AGPL-3.0-or-later with parts under GPL-3.0 and MIT, is not
-  included, except for the lines around the change in native/fpvos.patch. The programs loop, send and both are built with it.
+  included, except for the lines around the change in native/fpvos.patch. The programs loop, send, both and link_own are built with it.
 - devourer, GPL-2.0, and libusb, LGPL-2.1, are not included. The programs card and link are built with them; our own files for these (native/card*,
-  native/link*) are GPL-2.0-or-later.
+  native/link.*, native/link_usb.cpp) are GPL-2.0-or-later. link_own contains nothing of devourer's: its licence does not go with that of the fpvOS mod.
 - The Betaflight OSD font: native/fonts/, GPL-3.0. See native/fonts/LICENSE-GPL3.txt.
 - Recordings of openofdm (https://github.com/jhshi/openofdm) and reference results of RadioLab, Apache-2.0: tests/data/, see the README there.
 

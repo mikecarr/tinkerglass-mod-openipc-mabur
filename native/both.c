@@ -10,7 +10,6 @@
  * Without GAINs, out.0 gets what the decoder was given in the 200 ms around when it first fell behind by 100 ms, if it did: for rxtest.
  * With WAVEs, out.1 gets what the decoder was given around each packet that was sent: 13 ms, from about 3 ms before it, each like out.0 for rxtest.
  * Channel 161 and -4 dBm (power.h), the firmware in the current folder, and DJI's back in the end, as with send. */
-#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,19 +18,17 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#include "air.h"
 #include "own.h"
 #include "pool.h"
 #include "power.h"
 #include "turns.h"
 
-enum { MOST_WAVES = 4, MOST_GAINS = 8, MOST_DOWN = 40, MOST_SECONDS = 40, ANTENNA = 2, MOST_SENT = 30, QUIET = 67200 /* 3 ms */, LONG = 448000 /* 20 ms */, BETWEEN = TURNS_RATE / 5, REMEMBER = 100, KEEP = 32 /* blocks */,
-       FIRST_GAIN = 24, TOO_LOUD = 1500 /* the radio is overdriven from about 1800 */, TOO_QUIET = 400, SETTLE = 40, WINDOW = 200, PATIENCE = 5 };
-static const uint8_t DRONE[6] = {0x57, 0x42, 0x75, 0x05, 0xd6, 0x00};
+enum { MOST_WAVES = 4, MOST_GAINS = 8, MOST_DOWN = 40, MOST_SECONDS = 40, ANTENNA = 2, MOST_SENT = 30, QUIET = 67200 /* 3 ms */, LONG = 448000 /* 20 ms */, BETWEEN = TURNS_RATE / 5, KEEP = 32 /* blocks */ };
 
 static struct { int16_t iq[2 * TURNS_MOST]; size_t count; } waves[MOST_WAVES];
 static int wave_count, asked, gains[MOST_GAINS], gain_count, gain_now = -1, loudest;
 static pool *decoder;
-static int64_t loud_at; /* the end of the last block with something at least a quarter as high as the highest of the last 50 ms: it may be the drone, unreadable */
 static int64_t limit, last_asked = -BETWEEN, next_line = TURNS_RATE;
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER; /* for these: */
@@ -52,20 +49,15 @@ static void read_status(const uint8_t *b, int length, int64_t at)
         printf("status %d at sample %lld: the drone heard %d of ours (%d and %d dBm) and %d of others\n", b[5] | b[6] << 8, (long long)at, ours, b[34] - 110, b[35] - 110, others);
 }
 
-/* Feedback, search and requests for repeats (T_RCF, T_DISC, T_NACK) go to the drone only. We have the same sender address and hear ourselves at times */
-static int is_ours(const uint8_t *b, int length)
-{
-    return length >= 4 && !memcmp(b, "CR\x14", 3) && (b[3] == 1 || b[3] == 2 || b[3] == 7);
-}
-
 static void on_packet(void *unused, const rx_packet *p)
 {
     (void)unused;
     pthread_mutex_lock(&mutex);
     good += p->status == RX_GOOD, bad += p->status == RX_BAD_CHECKSUM, other += p->status != RX_GOOD && p->status != RX_BAD_CHECKSUM;
-    if (p->status == RX_GOOD && p->length >= 28 && !memcmp(p->psdu + 10, DRONE, 6) && is_ours(p->psdu + 24, p->length - 28)) {
+    int sender = air_sender(p);
+    if (sender == AIR_US) {
         own++;
-    } else if (p->status == RX_GOOD && p->length >= 28 && !memcmp(p->psdu + 10, DRONE, 6)) {
+    } else if (sender == AIR_DRONE) {
         int number = (p->psdu[22] | p->psdu[23] << 8) >> 4, step = drone++ ? (number - last_number) & 4095 : 1;
         if (step && step < 2048)
             missing += step - 1, last_number = number;
@@ -102,27 +94,6 @@ static void write_kept(void)
     }
     if (!f || fclose(f))
         printf("could not write out.0\n");
-}
-
-/* The radio adds a constant to I and to Q that depends on the gain and drifts, up to half as large as the signal. Without it: the average of about
- * the last 4 blocks goes. */
-static const int16_t *without_constant(const int16_t *iq)
-{
-    static int16_t out[2 * TURNS_BLOCK];
-    static float constant[2];
-    static int known;
-    int64_t sum[2] = {0};
-    for (int i = 0; i < 2 * TURNS_BLOCK; i++)
-        sum[i & 1] += iq[i];
-    for (int k = 0; k < 2; k++)
-        constant[k] += (sum[k] / (float)TURNS_BLOCK - constant[k]) / (known ? 4 : 1);
-    known = 1;
-    int less[2] = {lrintf(constant[0]), lrintf(constant[1])};
-    for (int i = 0; i < 2 * TURNS_BLOCK; i++) {
-        int x = iq[i] - less[i & 1];
-        out[i] = x > INT16_MAX ? INT16_MAX : x < INT16_MIN ? INT16_MIN : x;
-    }
-    return out;
 }
 
 typedef struct { frame_header head; int8_t iq[2 * TURNS_BLOCK]; } given;
@@ -193,63 +164,21 @@ static void write_remembered(void)
     printf("the decoder fell behind at sample %lld: %s\n", (long long)behind_at, fclose(f) ? "could not write out.0" : "kept 200 ms");
 }
 
-/* The decoder takes 8 bits: as few as possible are cut off, by the loudest of the last blocks */
-static int give_to_decoder(const int16_t *iq, int lost, int64_t now)
-{
-    static int peaks[REMEMBER], at;
-    static uint16_t number;
-    int peak = 0, most = 0, shift = 0;
-    iq = without_constant(iq);
-    for (int i = 0; i < 2 * TURNS_BLOCK; i++)
-        peak = abs(iq[i]) > peak ? abs(iq[i]) : peak;
-    peaks[at++ % REMEMBER] = peak;
-    loudest = peak > loudest ? peak : loudest;
-    for (int i = 0; i < REMEMBER; i++)
-        most = peaks[i] > most ? peaks[i] : most;
-    if (peak > most / 4)
-        loud_at = now;
-    while (most >> shift > 127)
-        shift++;
-    int8_t *out = (int8_t *)pool_room(decoder);
-    for (int i = 0; i < 2 * TURNS_BLOCK; i++)
-        out[i] = iq[i] >> shift;
-    frame_header h = {FRAME_MAGIC, number++, 13, shift, TURNS_BLOCK, most >> shift, lost};
-    remember(&h, out, now);
-    keep_around(&h, out, now);
-    pool_frame(decoder, &h);
-    return peak;
-}
-
-/* Too loud is changed after 0.1 s (WINDOW blocks), too quiet only after PATIENCE times that. After a change the first SETTLE blocks do not count. */
-static int look_for_gain(int steps, int peak)
-{
-    static int blocks = -SETTLE, most, quiet_windows;
-    if (++blocks <= 0)
-        return steps;
-    most = peak > most ? peak : most;
-    if (blocks < WINDOW)
-        return steps;
-    int next = steps;
-    quiet_windows = most < TOO_QUIET ? quiet_windows + 1 : 0;
-    if (most > TOO_LOUD)
-        next = steps + 3;
-    else if (quiet_windows == PATIENCE)
-        next = steps - 2, quiet_windows = 0;
-    next = next < 0 ? 0 : next > MOST_DOWN ? MOST_DOWN : next;
-    blocks = next == steps ? 0 : -SETTLE, most = 0;
-    return next;
-}
-
 static void on_samples(void *context, turns *t, const int16_t *iq, int64_t first, int lost)
 {
     (void)context;
     static long lost_before;
     int64_t now = first + TURNS_BLOCK;
     int part = gain_count ? now * gain_count / limit : -1;
-    static int steps = FIRST_GAIN, changed;
+    static int steps = AIR_FIRST_GAIN, changed;
     if (part != gain_now && part < gain_count)
         turns_gain(t, gains[gain_now = part]), changed++;
-    int peak = give_to_decoder(iq, lost, now), better = gain_count ? steps : look_for_gain(steps, peak);
+    frame_header head;
+    const int8_t *given_now;
+    int peak = air_give(decoder, iq, lost, now, &head, &given_now), better = gain_count ? steps : air_gain(steps, peak);
+    loudest = peak > loudest ? peak : loudest;
+    remember(&head, given_now, now);
+    keep_around(&head, given_now, now);
     if (better != steps)
         turns_gain(t, steps = better), changed++;
     if (part >= 0 && part < gain_count)
@@ -266,7 +195,7 @@ static void on_samples(void *context, turns *t, const int16_t *iq, int64_t first
         next_line += TURNS_RATE;
     }
     pthread_mutex_unlock(&mutex);
-    if (wave_count && asked < MOST_SENT && quiet > QUIET && quiet < LONG && now - loud_at > QUIET && now - last_asked >= BETWEEN &&
+    if (wave_count && asked < MOST_SENT && quiet > QUIET && quiet < LONG && now - air_loud_at() > QUIET && now - last_asked >= BETWEEN &&
         !turns_send(t, waves[asked % wave_count].iq, waves[asked % wave_count].count, now + TURNS_AHEAD + 2 * TURNS_BLOCK))
         sent_for[asked++] = now + TURNS_AHEAD + 2 * TURNS_BLOCK, last_asked = now, around_at = 0;
     if (now >= limit)
@@ -312,7 +241,7 @@ int main(int argc, char **argv)
         printf("no priority for decoding\n");
     bad_end = bad_end || !(decoder = pool_new(-0.5e6, TURNS_RATE, 2, on_packet, NULL));
     if (!bad_end) {
-        turns_plan plan = {.antenna = ANTENNA, .gain = FIRST_GAIN, .stopped = &own_stopped, .on_samples = on_samples, .context = &s};
+        turns_plan plan = {.antenna = ANTENNA, .gain = AIR_FIRST_GAIN, .stopped = &own_stopped, .on_samples = on_samples, .context = &s};
         bad_end = turns_run(&plan, &s);
         pool_stats p = pool_get_stats(decoder);
         rx_stats w = pool_finish(decoder);
