@@ -1,6 +1,6 @@
 /* Stands in for fpvOS's s2_loader.c and the radio behind it, for native/loop.c. It plays the samples at the rate that their settings mean
  * (247 MHz * ratio / 2^doublings) and gives back what the radio would record at 27 MS/s. Every call goes to $FAKE_S2_LOG; the one
- * named in $FAKE_S2_FAIL fails. With $FAKE_S2_AMPLIFIER the radio says that an amplifier is on. */
+ * named in $FAKE_S2_FAIL fails. With $FAKE_S2_AMPLIFIER the radio says that an amplifier is on, $FAKE_S2_POWER is the power it says it uses (half dB). */
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -83,4 +83,35 @@ int s2_bridge_read_shm(uint32_t address, void *out, size_t length, int ms)
         return -1;
     memcpy(out, (char *)ring + at, length);
     return at ? 0 : call("read", "%zu", length);
+}
+
+uint32_t s2_detect_region_block(char country[4]) { strcpy(country, "US"); return 0; }
+
+int s2_bridge_tx_pwr_init(uint32_t region, int32_t most, struct fpvos_l1c_tx_tlm *out, int ms)
+{
+    (void)ms;
+    memset(out, 0, sizeof *out);
+    return call("limit", "%u %d", region, most);
+}
+
+int s2_bridge_tx_pwr_set(uint32_t khz, uint8_t antenna, uint8_t mode, uint8_t two, uint8_t papr, int8_t power, uint8_t filter, int dry,
+                         struct fpvos_l1c_tx_tlm *out, int ms)
+{
+    (void)mode, (void)papr, (void)dry, (void)ms;
+    const char *says = getenv("FAKE_S2_POWER");
+    memset(out, 0, sizeof *out);
+    out->solved_word1 = (uint32_t)(uint8_t)(says ? atoi(says) : power) << 8;
+    out->reject_mask = getenv("FAKE_S2_REJECT") != NULL;
+    return call("power", "%u %d %d %d %d", khz, antenna, two, power, filter);
+}
+
+int s2_bridge_rfc_txdfe_splice(uint32_t when, const uint32_t *spi, size_t spis, const uint32_t *steps, size_t count_of_steps, const uint32_t desc[36],
+                               s2_rfc_splice_res *out, int ms)
+{
+    (void)spi, (void)steps, (void)ms;
+    out->status = 1;
+    int r = call("send", "%u %zu %zu %08x %08x %08x %zu", when, spis, count_of_steps, desc[1], desc[12], desc[16], count);
+    if (r)
+        out->status = 0xe000002a;
+    return r;
 }

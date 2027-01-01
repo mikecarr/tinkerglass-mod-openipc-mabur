@@ -115,8 +115,8 @@ The main parts of `native/`:
 | Files | What they do |
 |---|---|
 | `livevideo.c` | The program that shows the video. It uses the next five |
-| `tx.c` | Makes the Wi-Fi packets for replies to the drone, as samples. Nothing sends them yet: a start for a two-way link without the card. `txtest` tries it on a computer |
-| `loop.c`, `fpvos.patch` | Plays such packets with the goggles' own transmitter and records them inside the radio's chip, with the amplifiers off. Built with the fpvOS mod's sources, whose firmware it puts into the radio's memory. `loop.sh` runs it, `loopback.py` makes the samples and checks what came back |
+| `tx.c` | Makes the Wi-Fi packets for replies to the drone, as samples. A start for a two-way link without the card. `txtest` tries it on a computer |
+| `loop.c`, `send.c`, `own.c`, `fpvos.patch` | `loop` plays such packets with the goggles' own transmitter and records them inside the radio's chip, with the amplifiers off. `send` sends a few of them at the lowest power: in the first run a Wi-Fi card heard 28 of 30. Built with the fpvOS mod's sources, whose firmware it puts into the radio's memory. `loop.sh` runs them, `loopback.py` makes the samples and checks what came back |
 | `video.cpp`, `gate.c` | Put packets together to pictures, with mabur's receive code; hold back pictures the decoder could not use |
 | `screen.c` | The goggles' hardware decoder and screen |
 | `osd.c` | Draws the OSD |

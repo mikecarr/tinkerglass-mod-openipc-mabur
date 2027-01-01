@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
 ADB = """#!/bin/bash
-here() {{ sed 's#/tmp/loop#{root}/there#g; s#/sys/#{root}/sys/#g; s#pidof loop#false#g'; }}
+here() {{ sed 's#/tmp/loop#{root}/there#g; s#/sys/#{root}/sys/#g; s#pidof [a-z]*#false#g'; }}
 case $1 in
 get-state) echo device;;
 shell) shift; echo "$*" | here > {root}/line; sh -c "$(cat {root}/line)";;
@@ -54,6 +54,15 @@ class LoopTrial(unittest.TestCase):
         self.assertIn("cleaned up", text)
         self.assertFalse((self.root / "there").exists())
         self.assertTrue((self.root / "wave").exists())
+
+    def test_send_needs_its_own_word(self):
+        (self.root / "build" / "send").write_text("#!/bin/sh\necho sends $*\n")
+        env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}")
+        done = subprocess.run([ROOT / "loop.sh", "send", self.root / "build", self.root / "logs", "5", self.root / "wave"], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("sends 5 wave\n", done.stdout)
+        self.assertFalse((self.root / "there").exists())
+        self.assertNotIn("sends", self.run_it()[1])
 
     def test_a_failure_is_told_and_cleaned_up(self):
         self.program("exit 1")

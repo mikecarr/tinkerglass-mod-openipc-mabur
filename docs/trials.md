@@ -156,6 +156,21 @@ On 2027-01-01 four of mabur's replies came back whole at 20 and at 24 million sa
 
 If it says that DJI's radio is not back, restart the goggles: the other firmware is only in the radio's memory.
 
+### On the air
+
+The first packets from the goggles themselves, heard by the USB Wi-Fi card on the computer. **This transmits**: at 5805 MHz (channel 161), with -4 dBm,
+the least that DJI's calibration has, about 0.1 ms a packet. Check first that this is allowed where you are. `card` can be built for a Mac too, with Homebrew's libusb.
+
+First run, 2027-01-01, on a busy channel: of 30 packets (three kinds of reply, 10 times each) the card heard 28 whole.
+
+```
+python3 loopback.py single TXTEST one FRAME
+./card -c 161 -t 90 -o heard &                            # with the card in the computer
+./loop.sh send BUILD LOGS 0 one                           # sends nothing: shows the power and the temperatures
+./loop.sh send BUILD LOGS 10 one
+python3 loopback.py heard heard FRAME
+```
+
 ## What to look at
 
 - Trial 2 is right when it says `the picture program failed` and `result 1`. `result 0` means that nothing crashed, so nothing was tested.

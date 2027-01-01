@@ -8,3 +8,23 @@
                       (addr >= (uint32_t)TG_S2DSP_DSP_BURST_BASE && addr <= (uint32_t)TG_S2DSP_DSP_BURST_OUT_BASE - len) ||
                       (addr >= (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE && addr <= (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE + 4u * FPVOS_BURST_THIN_ALL - len) ||
                       (addr >= (uint32_t)TG_S2DSP_DSP_MAPS2_BASE &&
+--- a/include/fpvos_tx_sched.h
++++ b/include/fpvos_tx_sched.h
+@@ -346,13 +346,15 @@
+ 
+ /* How long the N3's lane plays a TXDFE descriptor (words 1 and 12; ar8030_s2_build_txdfe_desc(), ar8030_s2_txdfe_rate()),
+  * without its tail, in 122.88 MHz ticks: its symbols of 1024 samples and the flush. Word 12 is the resampler's ratio, 2^29 at
+- * 247 / 16 MS/s. 0 for a ratio outside the transmitter's own range. */
++ * 247 / 16 MS/s. 0 for a ratio outside the transmitter's own range. openipc: that is with the rate doubled four times; if word 1 says
++ * three times, the samples are twice as fast. */
+ #define FPVOS_TXDFE_RATIO_MAX 0x20000000u
+ #define FPVOS_TXDFE_RATIO_MIN 0x08000000u
+ static inline uint32_t fpvos_txdfe_play_ticks(uint32_t d1, uint32_t d12) {
+     if (d12 < FPVOS_TXDFE_RATIO_MIN || d12 > FPVOS_TXDFE_RATIO_MAX) return 0u;
+     /* 1024 * 122.88 * 16 / 247 = 8150.8 ticks a symbol at 2^29; both sides scaled by 2^-13 to stay within 32 bits */
+-    return (((d1 >> 14) & 0x3ffu) + 1u) * (8151u * 65536u / (d12 >> 13));
++    const uint32_t ticks = (((d1 >> 14) & 0x3ffu) + 1u) * (8151u * 65536u / (d12 >> 13));
++    return ((d1 >> 24) & 15u) == 3u ? (ticks + 1u) / 2u : ticks;
+ }
+ 
+ /* cm: the chains that may transmit, bit 0 on `lane`, bit 1 on the next; fem_tx: the pins for just these. */

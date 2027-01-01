@@ -29,13 +29,14 @@ class Wave(unittest.TestCase):
 
 @unittest.skipUnless(SOURCE, "needs the fpvOS sources")
 class Patch(unittest.TestCase):
-    def test_it_only_opens_the_settings_for_the_transmitter(self):
+    def test_it_changes_two_places(self):
         with tempfile.TemporaryDirectory() as d:
             for name in ("dsp", "include", "service"):
                 shutil.copytree(Path(SOURCE) / name, Path(d) / name)
             subprocess.run(["patch", "-p1", "--fuzz=0", "-i", NATIVE / "fpvos.patch"], cwd=d, check=True, stdout=subprocess.DEVNULL)
             files = [str(p.relative_to(d)) for p in Path(d).rglob("*") if p.is_file()]
-            self.assertEqual(filecmp.cmpfiles(SOURCE, d, files, shallow=False)[1:], (["dsp/m7/ap_fpvos.c"], []))
+            _, changed, errors = filecmp.cmpfiles(SOURCE, d, files, shallow=False)
+            self.assertEqual((sorted(changed), errors), (["dsp/m7/ap_fpvos.c", "include/fpvos_tx_sched.h"], []))
 
 
 @unittest.skipUnless(SOURCE, "needs the fpvOS sources")
@@ -109,6 +110,6 @@ class Loop(unittest.TestCase):
         self.assertEqual((code, [c[0] for c in calls]), (0, ["stock"]))
 
     def test_it_has_no_way_to_transmit(self):
-        text = (NATIVE / "loop.c").read_text()
+        text = (NATIVE / "loop.c").read_text() + (NATIVE / "own.c").read_text()
         for name in ("splice", "tx_pwr", "duplex", "sched"):
             self.assertNotIn(name, text)
