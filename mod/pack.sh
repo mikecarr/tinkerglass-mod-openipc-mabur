@@ -11,7 +11,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 mkdir -p "$work/mod/assets"
-cp "$here/mod.json" "$here/start.c" "$here/awake.c" "$here/awake.h" "$here/record.c" "$work/mod/"
+cp "$here/mod.json" "$here/start.c" "$here/awake.c" "$here/awake.h" "$here/record.c" "$here/clean.c" "$here/bgsupp.h" "$work/mod/"
 for f in livevideo link maburgs.toml osd-icons.dpf osd-text.dpf; do cp "$1/$f" "$work/mod/assets/"; done
 cp "$here/../native/LICENSE-AGPL-3.0" "$here/../native/fonts/LICENSE-GPL3.txt" "$work/mod/assets/"
 cp "$NODE_LINUX" "$work/node"

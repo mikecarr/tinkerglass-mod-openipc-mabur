@@ -18,10 +18,11 @@
     "shows the video on the goggles' video plane, with the OSD on top",
     "records to the SD card and keeps its last two logs there",
     "records what the goggles show with their own recorder when Record is pressed, or chosen in the shortcut bar, while the video is on",
+    "hides what the goggles' menu shows about a DJI aircraft, and its two messages that none is connected, while the video is on",
     "holds off the goggles' screensaver while the video is on",
     "leaves the goggles' own radio alone"
   ],
-  "build": { "preload": { "src": ["awake.c", "record.c"] }, "bins": { "start": { "src": ["start.c"], "use": ["ui"] } } },
+  "build": { "preload": { "src": ["awake.c", "clean.c", "record.c"] }, "bins": { "start": { "src": ["start.c"], "use": ["ui"] } } },
   "assets": ["assets/*"],
   "config": {
     "recording": { "type": "enum", "label": "Recording", "default": "Both", "options": ["Both", "OpenIPC", "DJI", "Off"], "live": true, "help": "OpenIPC: the drone's video by itself, without the OSD, to the folder OPENIPC. DJI: what you see, with the OSD, when you press Record. Both: the two at once. For OpenIPC, record in openipc.toml on the SD card must not be false. A change counts from the next start of the video." }

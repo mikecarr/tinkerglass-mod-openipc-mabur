@@ -97,7 +97,7 @@ These lower the risk. They are no guarantee.
 | `tests/` | The tests. The `fake_*` files stand in for the radio, the Wi-Fi card with a drone, and DJI's screen software, so no goggles are needed |
 | `tests/data/` | Recordings and reference results for the tests; its README says where they come from |
 | `docs/` | `trials.md`: how to run it on the goggles, and all results. `superpowers/plans/`: the first plan for live video, and the decisions made while building it |
-| `mod/` | The entry for the goggles' menu: `start.c` is what it starts, `awake.c` holds off the screensaver, `record.c` makes the Record button work, `mod.json` describes it to tinkerglass, `pack.sh` packs it with the built programs |
+| `mod/` | The entry for the goggles' menu: `start.c` is what it starts, `awake.c` holds off the screensaver, `record.c` makes the Record button work, `clean.c` hides what DJI's menu says about a DJI aircraft, `mod.json` describes it to tinkerglass, `pack.sh` packs it with the built programs |
 | `sdcard/` | An example of the settings file for the goggles' SD card; what else can be there is in [docs/trials.md](docs/trials.md#settings-on-the-sd-card) |
 | `notices/` | The copyright notices of the projects whose code is used here |
 

@@ -7,7 +7,8 @@ without any warranty.
 
 It contains, or changes, parts of these works. Their own notices are in the folder notices/ and apply to those parts:
 
-- tinkerglass, AGPL-3.0-or-later, Copyright (c) 2026 Zuim: native/tg_popup.h, native/dpf.h, unchanged; mod/record.c, after its Analog mod (MacieGx and others); and what it is based on itself:
+- tinkerglass, AGPL-3.0-or-later, Copyright (c) 2026 Zuim: native/tg_popup.h, native/dpf.h, unchanged; mod/bgsupp.h, unchanged; mod/record.c
+  and mod/clean.c, after its Analog mod (MacieGx and others); and what it is based on itself:
   toolya (https://toolya.dev) and natartos, Copyright (c) 2026 grom-labs. See notices/NOTICE-tinkerglass.
 - Falcon for Tinkerglass, AGPL-3.0-or-later: native/falcon_h265_sps.*, unchanged, and native/screen.c, adapted; in part from
   tinkerglass-mod-pcdisplay, Copyright (c) 2026 Zuim. See notices/NOTICE-falcon.

@@ -1,4 +1,4 @@
-"""mod/awake.c and record.c, which hold off the goggles' screensaver and make the Record button work, in a stand-in for DJI's menu program."""
+"""mod/awake.c, record.c and clean.c, which hold off the goggles' screensaver, make the Record button work and hide what DJI says without its aircraft, in a stand-in for DJI's menu program."""
 import fcntl, os, subprocess, tempfile, time, unittest
 from pathlib import Path
 
@@ -17,7 +17,7 @@ class Awake(unittest.TestCase):
         dji = Path(folder.name) / "libdji.so"
         subprocess.run(["cc", "-shared", "-fPIC", "-DDJI", "-o", dji, ROOT / "tests" / "fake_menu.c"], check=True)
         subprocess.run(["cc", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-rdynamic", *(["-g", f"-fsanitize={checker}"] if checker else []), "-I", Path(os.environ["TINKERGLASS"]) / "device" / "sdk",
-                        "-o", cls.program, ROOT / "tests" / "fake_menu.c", ROOT / "mod" / "awake.c", ROOT / "mod" / "record.c", "-Wl,-rpath," + folder.name, dji, "-lpthread", "-ldl"], check=True)
+                        "-o", cls.program, ROOT / "tests" / "fake_menu.c", ROOT / "mod" / "awake.c", ROOT / "mod" / "record.c", ROOT / "mod" / "clean.c", "-Wl,-rpath," + folder.name, dji, "-lpthread", "-ldl"], check=True)
 
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -201,6 +201,33 @@ class Awake(unittest.TestCase):
         time.sleep(0.5)
         self.assertFalse(self.rec())
         self.lines(p)
+
+    # ---- what DJI's menu shows
+
+    ALL = "shows battery link mode cross gesture card aircraft-card obstacles connecting failed"
+
+    def test_hides_what_is_about_dji_s_aircraft(self):
+        p = self.menu()
+        time.sleep(0.8)
+        self.type(p, "v")
+        self.video(True)
+        time.sleep(1.2)
+        self.type(p, "v", "f", "c")
+        time.sleep(0.6)
+        self.type(p, "v")
+        self.video(False)
+        time.sleep(1.2)
+        self.type(p, "v")
+        ours = "shows battery cross gesture card"
+        self.assertEqual(self.button(p), [self.ALL, ours, ours, self.ALL.replace("link", "link=200")])
+
+    def test_other_messages_are_shown(self):
+        self.video(True)
+        p = self.menu()
+        time.sleep(1.2)
+        self.type(p, "o", "v")
+        self.assertEqual(self.button(p), ["shows battery cross gesture card failed"]) # that is the box, with the other message
+        self.video(False)
 
 
 if __name__ == "__main__":

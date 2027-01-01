@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later
- * Runs inside DJI's menu program, as a tinkerglass module: no screensaver while the video is on. The video lies under DJI's menu, so the
+ * Runs inside DJI's menu program, as a tinkerglass module, with record.c and clean.c: no screensaver while the video is on. The video lies under DJI's menu, so the
  * screensaver would cover it. How to hold it off is from OpenOFDM's src/stock_ui.c (https://github.com/OpenOFDM/openofdm, see NOTICE). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -38,31 +38,38 @@ int video_is_on(void)
     return on;
 }
 
+static void hold_awake(int on)
+{
+    static int told;
+    void *idle = can_hold ? dji.object(dji.idle, dji.idle_class) : NULL;
+    if (!idle)
+        return;
+    int state = dji.state(idle);
+    if (on && (state == ACTIVE || state == SCREENSAVER || state == AWAY))
+        dji.become_busy(idle);
+    if (!on && state == BUSY && !(dji.has_reason(idle) & 0xff)) /* DJI's own reasons stay */
+        dji.leave_busy(idle);
+    if (on != told)
+        TG_LOG(host, TG_INFO, on ? "no screensaver while the video is on" : "the screensaver may come again");
+    told = on;
+}
+
 /* In the menu's own thread: its objects may be used only there. */
 static void apply(void *unused)
 {
     (void)unused;
     int on = wanted;
-    void *idle = dji.object(dji.idle, dji.idle_class);
-    if (idle) {
-        int state = dji.state(idle);
-        if (on && (state == ACTIVE || state == SCREENSAVER || state == AWAY))
-            dji.become_busy(idle);
-        if (!on && state == BUSY && !(dji.has_reason(idle) & 0xff)) /* DJI's own reasons stay */
-            dji.leave_busy(idle);
-        if (on != held)
-            TG_LOG(host, TG_INFO, on ? "no screensaver while the video is on" : "the screensaver may come again");
-        held = on;
-    }
+    hold_awake(on);
+    held = !clean_apply(on) || on; /* if it could not put everything back, again */
     waiting = 0;
 }
 
 static void *watch(void *unused)
 {
-    for (int round = 0;; round++) {
-        usleep(record_step() ? 250000 : 500000);
-        int on = round % 4 == 0 && video_is_on();
-        if (round % 4 || !can_hold || (!on && !held) || waiting)
+    for (;;) {
+        usleep(record_step() || held ? 250000 : 500000);
+        int on = video_is_on();
+        if (!display || (!on && !held) || waiting)
             continue;
         wanted = on, waiting = 1;
         if (display->ui_post(apply, NULL))
@@ -92,10 +99,11 @@ __attribute__((visibility("default"))) int tg_mod_init(const tg_host *h)
     can_hold = display && dji.idle && dji.idle_class && dji.object && dji.state && dji.has_reason && dji.become_busy && dji.leave_busy;
     if (!can_hold)
         TG_LOG(h, TG_WARN, "the screensaver cannot be held off here");
-    if (record_init(h, folder) && !can_hold)
+    int buttons = !record_init(h, folder), clean = display && !clean_init(h);
+    if (!buttons && !can_hold && !clean)
         return 0;
     if (pthread_create(&t, NULL, watch, NULL))
-        TG_LOG(h, TG_WARN, "no thread: the screensaver cannot be held off");
+        TG_LOG(h, TG_WARN, "no thread: this module does nothing");
     else
         pthread_detach(t);
     return 0;

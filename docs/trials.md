@@ -60,6 +60,8 @@ tinkerglass installs the ZIP, after its setting for untrusted mods, and removes 
 and starts then, with the settings from the SD card (without `seconds` there, or with `seconds = 0`, it lasts
 until BACK; the stop at 82 °C and the one after 30 s without a temperature stay). A message says what it waits for or why it ended.
 While the video is on, a small module in DJI's menu program (`mod/awake.c`) holds off the screensaver, which would cover the video.
+It also hides what DJI's menu shows about a DJI aircraft (`mod/clean.c`): "Connecting to", "Connection failed", and the aircraft's battery, link and SD card.
+Other messages, the goggles' battery and the space on their SD card stay. All comes back when the video ends. This has not been tried on the goggles yet.
 The logs of the last two runs are in `OPENIPC` on the SD card: `log.txt` and `log-before.txt`.
 
 The programs are copied to `/tmp/openipc`, in memory, and removed at the end.
