@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdio>
 
+#include <sys/resource.h>
+
 #include "link.h"
 extern "C" {
 #include "radio.h"
@@ -79,7 +81,17 @@ UsbCard make_card(int channel, maburgs::BodyQueue &queue)
 }
 
 int link_stock() { return radio_stock() ? 3 : 0; }
-int link_end() { return radio_close() ? 3 : 0; }
+int link_end()
+{
+    int bad = radio_close();
+    auto s = radio_get_stats();
+    rusage used;
+    if (s.seconds > 1 && !getrusage(RUSAGE_SELF, &used))
+        printf("cores: receiving %.2f, resample %.2f, find %.2f, demodulate %.2f, ldpc %.2f; all of this program %.2f\n", s.receiving / s.seconds,
+               s.decoding[RX_RESAMPLE] / s.seconds, s.decoding[RX_FIND] / s.seconds, s.decoding[RX_DEMODULATE] / s.seconds, s.decoding[RX_LDPC] / s.seconds,
+               (used.ru_utime.tv_sec + used.ru_stime.tv_sec + 1e-6 * (used.ru_utime.tv_usec + used.ru_stime.tv_usec)) / s.seconds);
+    return bad ? 3 : 0;
+}
 void link_report()
 {
     auto s = radio_get_stats();

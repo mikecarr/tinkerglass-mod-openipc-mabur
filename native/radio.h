@@ -12,6 +12,8 @@ typedef struct {
     long lost;                    /* samples the radio lost */
     long long dropped;            /* samples the decoder was too slow for */
     int gain, pause_ms;           /* the shortest of the last pauses between pictures */
+    double seconds, receiving;    /* since the first sample; of a core, for taking the samples and sending */
+    double decoding[RX_STAGES];   /* and for the decoder, as in rx.h: after radio_close() */
 } radio_stats;
 
 /* Takes the radio from DJI's software, which takes some seconds. on_packet: the drone's whole packets, from any thread but never two at once.

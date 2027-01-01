@@ -58,7 +58,7 @@ the goggles, for 54 and 77 seconds, installed until the next restart only. Since
 | With the card: live picture, 60 a second for 2 minutes, both ways | Works on the goggles |
 | With the card: recording to the SD card, without the OSD; settings from it | Works on the goggles |
 | Own radio: live picture, 15 a second for 2 minutes, 30 a second for 30 seconds | Works on the goggles |
-| Own radio, both ways (`livevideo own`): 30 a second for 20 seconds, the drone heard 94% of our messages | Worked on the goggles, once |
+| Own radio, both ways (`livevideo own`): 30 a second for 20 seconds, the drone heard 94% of our messages | Worked on the goggles, twice |
 | Betaflight OSD | Works on the goggles |
 | Entry in the goggles' menu (`mod/`): start, messages, BACK | Works on the goggles, in a temporary installation |
 | BACK, crash of the picture program, giving DJI's radio and screen back | Works on the goggles |
@@ -124,7 +124,7 @@ The main parts of `native/`:
 | `supervise.c` | Watches the other programs and the temperature, and gives screen and radio back to DJI's software |
 | `record.cpp` | Records the video to the SD card, with mabur's MP4 writer |
 | `link.cpp`, `link_usb.cpp` | The two-way link through the USB Wi-Fi card |
-| `link_own.cpp`, `radio.c`, `air.c`, `wave.c`, `no_scout/` | The same link with the goggles' own radio instead of the card (`livevideo own`), on channel 161 and with the lowest power only. Has run once on the goggles, for 20 seconds at 30 pictures a second (docs/trials.md) |
+| `link_own.cpp`, `radio.c`, `air.c`, `wave.c`, `no_scout/` | The same link with the goggles' own radio instead of the card (`livevideo own`), on channel 161 and with the lowest power only. Has run twice on the goggles, for 20 seconds at 30 pictures a second (docs/trials.md) |
 | `card.c`, `card_usb.cpp` | A program that only listens with that card and counts packets |
 | `stream.c`, `pool.c`, `frames.c`, `rx.c`, `ldpc.c` | Without the card: take the samples of the goggles' own radio and decode them to packets |
 | `radio.patch` | The changes to OpenOFDM's program, which starts that radio |

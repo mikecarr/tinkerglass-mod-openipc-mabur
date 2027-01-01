@@ -60,6 +60,9 @@ class OwnRadio(LiveVideo):
         self.assertLess(drone.count("met"), 0.05 * drone.count("sent"))
         self.assertTrue(self.given_back())
         self.assertFalse(self.radio_log.exists())
+        load = [float(x) for x in re.findall(r"\d\.\d\d", next(l for l in self.said.splitlines() if l.startswith("cores: receiving")))]
+        self.assertGreater(load[3], 0)
+        self.assertLess(sum(load[:5]), load[5] + 0.03)
         calls = self.calls.read_text()
         self.assertIn("tune 5805", calls)
         self.assertLess(calls.index("power"), calls.index("stock"))

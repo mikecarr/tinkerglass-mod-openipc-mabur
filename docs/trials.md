@@ -215,6 +215,12 @@ and the drone's packets come from our own receiver. The drone has to be on chann
 First run on the goggles (2027-01-01, 20 s, near the drone, which was not armed): **linked within the first second, the drone heard 357 of 381 messages**, 575
 of 600 pictures shown, 4 damaged, about 30 a second, with OSD. mabur changed between its two slowest speeds by itself. All of the 415 packets went out in time.
 Load: `link_own` 1.96 cores, all programs mostly 2.4 to 3.2 of 4, at most 3.66 at the start; 80 MB of memory free, 46 °C. So there is little room for 60 a second.
+
+Second run (20 s), after making the preparation of the samples 12 times faster (`air.c`): the drone heard 359 of 380, 581 of 600 pictures shown, 1 damaged.
+`link_own` used 1.68 cores instead of 1.96: taking the samples from USB 0.58, decoding 0.82 (demodulating 0.47, error correction 0.16, resampling 0.10, finding
+0.09), the rest, mostly mabur's link engine, 0.28. All programs 1.9 to 3.2 of 4. At 60 pictures a second decoding takes about twice as much, so nearly all 4 cores
+would be in use: too tight.
+
 Not tried: more than 20 s, range, an armed drone (60 a second).
 
 On a computer, with a drone simulated on the air (`tests/fake_air.cpp`):

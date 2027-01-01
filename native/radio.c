@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "air.h"
@@ -76,9 +77,13 @@ static void on_samples(void *context, turns *t, const int16_t *iq, int64_t from,
         turns_gain(t, steps = better);
     int64_t loud = air_loud_at(), quiet = now - loud, pause = usual_pause(now, loud), drone = atomic_load(&drone_at);
     turns_stats s = turns_so_far(t);
+    static struct timespec used;
+    if (from / TURNS_BLOCK % 200 == 0)
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used);
 
     pthread_mutex_lock(&mutex);
     now_at = now;
+    stats.receiving = used.tv_sec + 1e-9 * used.tv_nsec, stats.seconds = now / (double)TURNS_RATE;
     stats.sent = s.sent, stats.late = s.late, stats.withdrawn = s.withdrawn, stats.lost = s.lost, stats.gain = s.gain[ANTENNA], stats.pause_ms = pause / MS(1);
     for (; waiting && now - queue[first].since > OLD; waiting--)
         first = (first + 1) % QUEUE, stats.too_old++;
@@ -168,8 +173,10 @@ int radio_close(void)
     ending = 1;
     if (started)
         pthread_join(thread, NULL), started = 0;
-    if (decoder)
-        pool_finish(decoder), decoder = NULL;
+    if (decoder) {
+        rx_stats s = pool_finish(decoder);
+        memcpy(stats.decoding, s.seconds, sizeof stats.decoding), decoder = NULL;
+    }
     if (taken && !back) {
         own_stopped = 0;
         back = own_give_back() ? -1 : 1;

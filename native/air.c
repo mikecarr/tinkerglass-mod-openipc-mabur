@@ -1,7 +1,7 @@
 #include "air.h"
 
+#include <arm_neon.h>
 #include <math.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "turns.h"
@@ -9,6 +9,7 @@
 enum { REMEMBER = 100 /* blocks */, MOST_DOWN = 40, TOO_LOUD = 1500 /* the radio is overdriven from about 1800 */, TOO_QUIET = 400, SETTLE = 40, WINDOW = 200, PATIENCE = 5 };
 static const uint8_t DRONE[6] = {0x57, 0x42, 0x75, 0x05, 0xd6, 0x00};
 static int64_t loud_at;
+_Static_assert(TURNS_BLOCK % 8 == 0, "the loops below take 8 samples at a time");
 
 int64_t air_loud_at(void) { return loud_at; }
 
@@ -27,22 +28,28 @@ int air_sender(const rx_packet *p)
 
 /* The radio adds a constant to I and to Q that depends on the gain and drifts, up to half as large as the signal. Without it: the average of about
  * the last 4 blocks goes. */
-static const int16_t *without_constant(const int16_t *iq)
+static const int16_t *without_constant(const int16_t *iq, int *peak)
 {
     static int16_t out[2 * TURNS_BLOCK];
     static float constant[2];
     static int known;
-    int64_t sum[2] = {0};
-    for (int i = 0; i < 2 * TURNS_BLOCK; i++)
-        sum[i & 1] += iq[i];
-    for (int k = 0; k < 2; k++)
-        constant[k] += (sum[k] / (float)TURNS_BLOCK - constant[k]) / (known ? 4 : 1);
-    known = 1;
-    int less[2] = {lrintf(constant[0]), lrintf(constant[1])};
-    for (int i = 0; i < 2 * TURNS_BLOCK; i++) {
-        int x = iq[i] - less[i & 1];
-        out[i] = x > INT16_MAX ? INT16_MAX : x < INT16_MIN ? INT16_MIN : x;
+    int64x2_t sums[2] = {vdupq_n_s64(0), vdupq_n_s64(0)};
+    for (int i = 0; i < 2 * TURNS_BLOCK; i += 16) {
+        int16x8x2_t x = vld2q_s16(iq + i);
+        for (int k = 0; k < 2; k++)
+            sums[k] = vpadalq_s32(sums[k], vpaddlq_s16(x.val[k]));
     }
+    for (int k = 0; k < 2; k++)
+        constant[k] += (vaddvq_s64(sums[k]) / (float)TURNS_BLOCK - constant[k]) / (known ? 4 : 1);
+    known = 1;
+    int16x8_t less = vdupq_n_s16(lrintf(constant[0])), most = vdupq_n_s16(0), least = most;
+    less = vtrn1q_s16(less, vdupq_n_s16(lrintf(constant[1])));
+    for (int i = 0; i < 2 * TURNS_BLOCK; i += 8) {
+        int16x8_t x = vqsubq_s16(vld1q_s16(iq + i), less);
+        most = vmaxq_s16(most, x), least = vminq_s16(least, x);
+        vst1q_s16(out + i, x);
+    }
+    *peak = vmaxvq_s16(most) > -vminvq_s16(least) ? vmaxvq_s16(most) : -vminvq_s16(least);
     return out;
 }
 
@@ -52,9 +59,7 @@ int air_give(pool *decoder, const int16_t *iq, int lost, int64_t now, frame_head
     static int peaks[REMEMBER], at;
     static uint16_t number;
     int peak = 0, most = 0, shift = 0;
-    iq = without_constant(iq);
-    for (int i = 0; i < 2 * TURNS_BLOCK; i++)
-        peak = abs(iq[i]) > peak ? abs(iq[i]) : peak;
+    iq = without_constant(iq, &peak);
     peaks[at++ % REMEMBER] = peak;
     for (int i = 0; i < REMEMBER; i++)
         most = peaks[i] > most ? peaks[i] : most;
@@ -63,8 +68,8 @@ int air_give(pool *decoder, const int16_t *iq, int lost, int64_t now, frame_head
     while (most >> shift > 127)
         shift++;
     int8_t *out = (int8_t *)pool_room(decoder);
-    for (int i = 0; i < 2 * TURNS_BLOCK; i++)
-        out[i] = iq[i] >> shift;
+    for (int i = 0; i < 2 * TURNS_BLOCK; i += 16)
+        vst1q_s8(out + i, vcombine_s8(vmovn_s16(vshlq_s16(vld1q_s16(iq + i), vdupq_n_s16(-shift))), vmovn_s16(vshlq_s16(vld1q_s16(iq + i + 8), vdupq_n_s16(-shift)))));
     frame_header h = {FRAME_MAGIC, number++, 13, shift, TURNS_BLOCK, most >> shift, lost};
     *head = h, *given = out; /* until the next call */
     pool_frame(decoder, &h);
